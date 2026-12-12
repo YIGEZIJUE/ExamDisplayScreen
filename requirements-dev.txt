@@ -1,0 +1,5 @@
+-r requirements.txt
+
+# 打包与代码检查（运行程序本身不需要）
+pyinstaller>=6.10,<7
+ruff>=0.6,<1

@@ -1,0 +1,22 @@
+# 运行期数据（各机器各自生成）
+config.json
+exam_data.db
+exam_data.db-wal
+exam_data.db-shm
+weather_cache.json
+app.log
+backups/
+# 旧版存档里的配置/数据（含本机加密凭据与考试数据，不随仓库发布）
+archive/config.bak.json
+archive/exam_data.bak.db
+
+# 构建与缓存
+build/
+dist/
+*.spec
+__pycache__/
+*.pyc
+.ruff_cache/
+.pytest_cache/
+.venv/
+venv/

@@ -1,0 +1,31 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "exam-display-screen"
+version = "5.0.2"
+description = "面向考场 / 教务场景的 Windows 大屏考试信息展示系统"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+dependencies = ["PySide6-Essentials==6.12.1"]
+
+[project.urls]
+Homepage = "https://github.com/YIGEZIJUE/ExamDisplayScreen"
+
+[tool.ruff]
+line-length = 120
+target-version = "py310"
+extend-exclude = ["archive", "build", "dist"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I"]
+ignore = ["E501"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["E402"]
+"main.py" = ["E402"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["app", "ui", "tests"]

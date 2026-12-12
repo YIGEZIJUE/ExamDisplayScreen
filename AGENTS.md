@@ -1,0 +1,60 @@
+# AGENTS.md — 给后续 DSH / 编码代理的项目说明
+
+## 项目速览
+
+PySide6 桌面程序：考试列表 + 大屏展示 + 局域网集控（控制端 / 显示端 / 在线看板）。
+入口 `main.py`，核心层 `app/`（不依赖 Qt），界面层 `ui/`，测试 `tests/`。
+
+## 常用命令
+
+```powershell
+pip install -r requirements.txt          # 运行依赖（PySide6-Essentials）
+python main.py                           # 启动
+python main.py --unlock                  # 关闭锁屏、清空 PIN（忘记 PIN 时）
+
+# 测试：没有显示器时必须设 offscreen
+$env:QT_QPA_PLATFORM = "offscreen"
+python -m unittest discover -s tests -v
+
+pip install -r requirements-dev.txt      # 打包 + ruff
+ruff check .                             # 代码检查
+powershell -File .\build.ps1             # 打包（产物默认在上一级目录）
+```
+
+## 目录职责
+
+- `app/`：时间解析 / 场次状态 / 数据访问 / 配置 / 天气 / 集控协议 / 锁屏 PIN / 电源。
+  **不允许 import PySide6**，所有规则都应能单独单元测试。
+- `ui/`：只做展示与交互；业务判断调用 `app/`。
+- `tests/`：`test_core.py`、`test_gui.py`、`test_v5.py`；GUI 测试必须离屏可跑。
+
+## 改动约定
+
+- **改配置项**：`app/config.py::DEFAULT_UI/DEFAULT_CONFIG` → `ui/dialogs.py` 设置页 →
+  `README.md` 配置表 → 测试。配置只写默认结构里存在的键。
+- **改数据库结构**：`app/db.py` 的 `_migrate_schema` 里加幂等迁移，并补一条“旧库升级”测试；
+  不要直接删表重建。
+- **改集控协议**：`app/control.py`；同时改 `SNAPSHOT_VERSION`、显示端兼容判断和测试。
+- **改大屏布局**：`ui/mainwindow.py`；注意 7×24 长跑，新增 QTimer 必须在 `closeEvent` 里停掉。
+- 提交前必须：`ruff check .` + 全部测试通过。
+
+## 已知坑
+
+- `QTableWidget.itemChanged` 会被 `setText` 再次触发，必须用 `_loading` 防重入。
+- 配置可能是带 BOM 的 UTF-8；写配置必须“临时文件 + os.replace”原子替换。
+- 天气密钥、集控令牌用 Windows DPAPI 加密，绑定机器/账户；换机无法解密时**保留原密文**，
+  只有用户显式清空才删除。
+- `PRAGMA journal_mode=WAL` 会返回一行，必须 fetch 掉再 commit。
+- 单文件打包的解包目录在 `%LOCALAPPDATA%\_MEIxxxx`（父目录必须已存在；启动时清理带
+  `.exam_display_runtime` 标记的残留，v4 的 `%LOCALAPPDATA%\ExamDisplayScreen\runtime` 也会清一次）。
+- 大屏字号 = 屏幕倍率 × 用户 `font_scale`；列表页不跟着屏幕倍率放大。
+- 锁屏 PIN 存 PBKDF2 哈希；救援手段是 `python main.py --unlock` 或删 `ui.pin_hash`。
+- 远程命令带序号，已执行序号保存在 `control.last_command_seq`，避免重启后重复 reload。
+
+## 发布流程
+
+1. 改 `app/version.py` 的 `__version__`（唯一版本来源）与 `CHANGELOG.md`。
+2. `ruff check .` + 全量测试。
+3. 更新 `README.md` / `docs/论坛分享帖.md` 的功能与用例数。
+4. `powershell -File .\build.ps1`；把 exe/文件夹版、`README.md`、`LICENSE`、`THIRD_PARTY_NOTICES.md` 一起发布。
+5. `git tag vX.Y.Z` 并推送。
