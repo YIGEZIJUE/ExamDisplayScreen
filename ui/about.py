@@ -35,7 +35,7 @@ class AboutDialog(QDialog):
 
         desc = QLabel(
             "面向考场 / 教务场景的 Windows 大屏展示程序：时钟、天气、考试科目，\n"
-            "支持局域网集控、无人值守锁屏与在线大屏看板。"
+            "支持局域网集控与在线大屏看板。"
         )
         desc.setWordWrap(True)
         root.addWidget(desc)

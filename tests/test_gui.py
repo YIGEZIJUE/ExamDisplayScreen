@@ -15,7 +15,6 @@ PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if PROJECT_ROOT not in sys.path:
     sys.path.insert(0, PROJECT_ROOT)
 
-from PySide6.QtCore import Qt  # noqa: E402
 from PySide6.QtWidgets import QApplication, QDialog  # noqa: E402
 
 import ui.dialogs as dialogs  # noqa: E402
@@ -23,7 +22,6 @@ import ui.mainwindow as mainwindow  # noqa: E402
 from app import control  # noqa: E402
 from app.config import Config  # noqa: E402
 from app.db import Database  # noqa: E402
-from app.lock import hash_pin  # noqa: E402
 from ui.clients import ClientsDialog  # noqa: E402
 from ui.mainwindow import ExamApp  # noqa: E402
 
@@ -353,18 +351,23 @@ class DisplayV5Test(GuiCase):
         server.stop()
         host_db.close()
 
-    def test_kiosk_hides_chrome(self):
-        self.cfg.set_section("ui", {"kiosk": True, "pin_hash": hash_pin("1234")})
+    def test_no_exit_or_fullscreen_buttons(self):
+        from PySide6.QtWidgets import QPushButton
+
         exam_id = self.make_exam()
         win = ExamApp(self.cfg, self.db)
         win.show()
         _APP.processEvents()
         win.show_display(exam_id)
         _APP.processEvents()
-        self.assertTrue(win._kiosk_active)
-        self.assertTrue(win.display_header.isHidden())
-        self.assertEqual(win.cursor().shape(), Qt.BlankCursor)
-        win._deactivate_kiosk()
+        texts = [b.text() for b in win.findChildren(QPushButton)]
+        self.assertNotIn("退出", texts)
+        self.assertNotIn("全屏", texts)
+        self.assertNotIn("退出全屏", texts)
+        # 没有锁屏：Esc / 返回按钮立即回列表
+        win.go_back()
+        _APP.processEvents()
+        self.assertIs(win.stack.currentWidget(), win.main_page)
         win.close()
 
     def test_display_scale_and_notice(self):
@@ -409,13 +412,6 @@ class DisplayV5Test(GuiCase):
             saved = json.load(f)
         self.assertEqual(saved["weather_key"], "enc$v1$AAAA")
 
-    def test_pin_dialog(self):
-        dlg = dialogs.PinDialog(None)
-        dlg.edit.setText("1234")
-        dlg._check()
-        self.assertEqual(dlg.result(), QDialog.Accepted)
-        self.assertEqual(dlg.pin(), "1234")
-
     def test_clients_dialog_lists_client(self):
         host_db = Database(os.path.join(self.tmp, "clients.db"))
         host_db.add_exam("期中", [{"name": "语文", "start": "09:00", "end": "11:00", "date": ""}])
@@ -436,39 +432,6 @@ class DisplayV5Test(GuiCase):
         dialog.close()
         server.stop()
         host_db.close()
-
-
-    def test_kiosk_unlock_with_pin(self):
-        self.cfg.set_section("ui", {"kiosk": True, "pin_hash": hash_pin("1234")})
-        exam_id = self.make_exam()
-        win = ExamApp(self.cfg, self.db)
-        win.show()
-        _APP.processEvents()
-        win.show_display(exam_id)
-        _APP.processEvents()
-        self.assertTrue(win._kiosk_active)
-
-        class FakePin:
-            Accepted = QDialog.Accepted
-
-            def __init__(self, *args, **kwargs):
-                pass
-
-            def exec(self):
-                return QDialog.Accepted
-
-            def pin(self):
-                return "1234"
-
-        original = dialogs.PinDialog
-        dialogs.PinDialog = FakePin
-        try:
-            win._request_unlock("main")
-        finally:
-            dialogs.PinDialog = original
-        self.assertFalse(win._kiosk_active)
-        self.assertIs(win.stack.currentWidget(), win.main_page)
-        win.close()
 
     def test_remote_command_show(self):
         first = self.make_exam("第一场")

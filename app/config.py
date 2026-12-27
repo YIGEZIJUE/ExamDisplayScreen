@@ -30,9 +30,6 @@ DEFAULT_UI = {
     "clock_24h": True,
     "show_seconds": True,
     "banner": "",             # 大屏顶部标题，如学校名；空则只显示考试名称
-    "kiosk": False,           # 锁屏模式：隐藏按钮、拦截退出键、需要 PIN
-    "pin_hash": "",           # 锁屏退出 PIN 的 PBKDF2 哈希
-    "auto_follow": True,      # 自动跟随进行中的场次
     "notice": "",             # 大屏公告（滚动显示）
     "screen": "",             # 指定输出屏幕名称；空 = 主屏
     "display_scale": "auto",  # auto / 0.8 / 1.0 / 1.25 / 1.5 / 2.0

@@ -10,7 +10,6 @@ PySide6 桌面程序：考试列表 + 大屏展示 + 局域网集控（控制端
 ```powershell
 pip install -r requirements.txt          # 运行依赖（PySide6-Essentials）
 python main.py                           # 启动
-python main.py --unlock                  # 关闭锁屏、清空 PIN（忘记 PIN 时）
 
 # 测试：没有显示器时必须设 offscreen
 $env:QT_QPA_PLATFORM = "offscreen"
@@ -23,7 +22,7 @@ powershell -File .\build.ps1             # 打包（产物默认在上一级目�
 
 ## 目录职责
 
-- `app/`：时间解析 / 场次状态 / 数据访问 / 配置 / 天气 / 集控协议 / 锁屏 PIN / 电源。
+- `app/`：时间解析 / 场次状态 / 数据访问 / 配置 / 天气 / 集控协议。
   **不允许 import PySide6**，所有规则都应能单独单元测试。
 - `ui/`：只做展示与交互；业务判断调用 `app/`。
 - `tests/`：`test_core.py`、`test_gui.py`、`test_v5.py`；GUI 测试必须离屏可跑。
@@ -38,6 +37,13 @@ powershell -File .\build.ps1             # 打包（产物默认在上一级目�
 - **改大屏布局**：`ui/mainwindow.py`；注意 7×24 长跑，新增 QTimer 必须在 `closeEvent` 里停掉。
 - 提交前必须：`ruff check .` + 全部测试通过。
 
+## 产品约束（2026-12 用户明确要求）
+
+- **不要重新加入无人值守**：锁屏、PIN、自动跟随、防息屏 / 防睡眠、`--unlock` 已全部移除。
+- **界面不设「退出」「全屏 / 退出全屏」按钮**，只保留必要按钮（设置、返回列表、集控相关）。
+- 快捷键保留：`Esc` 返回、`F11` 全屏切换、`F12` 退出、`Ctrl+,` 设置、`Ctrl+N` 新建；一律即时生效。
+- 旧的 `ui.kiosk` / `ui.pin_hash` / `ui.auto_follow` 配置键不再识别，保存时会被丢弃。
+
 ## 已知坑
 
 - `QTableWidget.itemChanged` 会被 `setText` 再次触发，必须用 `_loading` 防重入。
@@ -48,7 +54,6 @@ powershell -File .\build.ps1             # 打包（产物默认在上一级目�
 - 单文件打包的解包目录在 `%LOCALAPPDATA%\_MEIxxxx`（父目录必须已存在；启动时清理带
   `.exam_display_runtime` 标记的残留，v4 的 `%LOCALAPPDATA%\ExamDisplayScreen\runtime` 也会清一次）。
 - 大屏字号 = 屏幕倍率 × 用户 `font_scale`；列表页不跟着屏幕倍率放大。
-- 锁屏 PIN 存 PBKDF2 哈希；救援手段是 `python main.py --unlock` 或删 `ui.pin_hash`。
 - 远程命令带序号，已执行序号保存在 `control.last_command_seq`，避免重启后重复 reload。
 
 ## 发布流程

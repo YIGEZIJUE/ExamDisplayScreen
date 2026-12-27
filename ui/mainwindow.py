@@ -1,4 +1,4 @@
-"""主窗口：考试列表 + 大屏展示 + 无人值守 + 集控（服务端 / 客户端 / 看板）。"""
+"""主窗口：考试列表 + 大屏展示 + 集控（服务端 / 客户端 / 看板）。"""
 
 import logging
 import os
@@ -33,9 +33,7 @@ from PySide6.QtWidgets import (
 from app import control, schedule
 from app.config import Config
 from app.db import Database
-from app.lock import verify_pin
 from app.paths import resource_path
-from app.power import allow_sleep, prevent_sleep
 from app.timeutil import (
     exam_date_range,
     exam_today_status,
@@ -118,8 +116,6 @@ class ExamApp(QMainWindow):
         self.subjects = []
         self.subject_rows = []
         self._in_display = False
-        self._kiosk_active = False
-        self._allow_close = False
         self._closing = False
         self._display_filter_key = None
         self._last_clock_text = ""
@@ -174,11 +170,6 @@ class ExamApp(QMainWindow):
         self.sync_job_timer = QTimer(self)
         self.sync_job_timer.setSingleShot(True)
         self.sync_job_timer.timeout.connect(lambda: self.sync_now())
-
-        self.auto_timer = QTimer(self)
-        self.auto_timer.setInterval(2000)
-        self.auto_timer.timeout.connect(self._auto_follow_tick)
-        self.auto_timer.start()
 
         self._build_stack()
         self._apply_visibility()
@@ -253,21 +244,9 @@ class ExamApp(QMainWindow):
     def _setup_shortcuts(self):
         QShortcut(QKeySequence("F11"), self, self.toggle_fullscreen)
         QShortcut(QKeySequence("Escape"), self, self.go_back)
-        QShortcut(QKeySequence("F12"), self, self.request_close)
-        QShortcut(QKeySequence("Ctrl+,"), self, self._shortcut_settings)
-        QShortcut(QKeySequence("Ctrl+N"), self, self._shortcut_new_exam)
-
-    def _shortcut_settings(self):
-        if self._kiosk_active:
-            self._request_unlock("settings")
-            return
-        self.open_settings()
-
-    def _shortcut_new_exam(self):
-        if self._kiosk_active:
-            self._request_unlock("new")
-            return
-        self.new_exam()
+        QShortcut(QKeySequence("F12"), self, self.close)
+        QShortcut(QKeySequence("Ctrl+,"), self, self.open_settings)
+        QShortcut(QKeySequence("Ctrl+N"), self, self.new_exam)
 
     # ------------------------------------------------------------------ 构建界面
     def _build_stack(self):
@@ -302,8 +281,6 @@ class ExamApp(QMainWindow):
         self.sync_btn.setVisible(False)
         header.addWidget(self.sync_btn)
         header.addWidget(make_button("设置", self.open_settings))
-        header.addWidget(make_button("全屏", self.toggle_fullscreen))
-        header.addWidget(make_button("退出", self.request_close, danger=True))
         root.addLayout(header)
 
         self.tip_label = QLabel(
@@ -367,8 +344,6 @@ class ExamApp(QMainWindow):
         self.display_sync_chip.setObjectName("chip")
         self.display_sync_chip.setVisible(False)
         header.addWidget(self.display_sync_chip)
-        header.addWidget(make_button("全屏", self.toggle_fullscreen))
-        header.addWidget(make_button("退出", self.request_close, danger=True))
         root.addWidget(self.display_header)
 
         # 标题单独占一行、铺满整页宽度居中，避免被左右按钮挤偏
@@ -524,16 +499,11 @@ class ExamApp(QMainWindow):
         self._apply_banner()
         self._apply_notice()
         self._update_chrome()
-        if self._in_display:
-            if as_bool(self.ui_conf.get("kiosk"), False):
-                self._activate_kiosk()
-            else:
-                self._deactivate_kiosk()
-            if rebuild_rows:
-                self._display_filter_key = None
-                self._refilter_subjects()
-                self._update_subject_rows()
-                self._update_progress()
+        if self._in_display and rebuild_rows:
+            self._display_filter_key = None
+            self._refilter_subjects()
+            self._update_subject_rows()
+            self._update_progress()
         self._update_sync_chip()
         self.refresh_exam_list()
         for w in (self, self.stack, self.main_page, self.display_page):
@@ -581,16 +551,11 @@ class ExamApp(QMainWindow):
         self.notice_frame.setVisible(bool(notice))
 
     def _update_chrome(self):
-        hide = self._in_display and (
-            self._kiosk_active or self.isFullScreen() or self.isMaximized()
-        )
+        hide = self._in_display and (self.isFullScreen() or self.isMaximized())
         self.display_header.setVisible(not hide)
 
     # ------------------------------------------------------------------ 页面切换
     def go_back(self):
-        if self._kiosk_active:
-            self._request_unlock("main")
-            return
         if self._in_display:
             self.show_main()
             return
@@ -600,7 +565,6 @@ class ExamApp(QMainWindow):
     def show_main(self):
         self.cancel_clock()
         self.cancel_weather()
-        self._deactivate_kiosk()
         self._in_display = False
         self.stack.setCurrentWidget(self.main_page)
         self._update_chrome()
@@ -640,63 +604,7 @@ class ExamApp(QMainWindow):
         self._update_progress()
         self._refresh_weather()
         self._start_clock()
-        if as_bool(self.ui_conf.get("kiosk"), False):
-            self._activate_kiosk()
-        else:
-            self._deactivate_kiosk()
         self._update_chrome()
-
-    def _activate_kiosk(self):
-        if not self._in_display:
-            return
-        self._kiosk_active = True
-        self.setCursor(Qt.BlankCursor)
-        prevent_sleep()
-        self._update_chrome()
-
-    def _deactivate_kiosk(self):
-        if self._kiosk_active:
-            self._kiosk_active = False
-            self.unsetCursor()
-            allow_sleep()
-        self._update_chrome()
-
-    def _request_unlock(self, action):
-        pin_hash = (self.ui_conf.get("pin_hash") or "").strip()
-        if not pin_hash:
-            QMessageBox.warning(
-                self, "未设置 PIN", "当前没有设置锁屏 PIN，已临时解除锁屏。\n请在设置 → 大屏行为里设置 PIN。"
-            )
-            self._deactivate_kiosk()
-            self._perform_unlock(action)
-            return
-        from .dialogs import PinDialog
-
-        dlg = PinDialog(self, "解除锁屏", "请输入退出 PIN：")
-        if dlg.exec() != PinDialog.Accepted:
-            return
-        if not verify_pin(dlg.pin(), pin_hash):
-            QMessageBox.warning(self, "PIN 不正确", "PIN 不正确，请重试。")
-            return
-        self._deactivate_kiosk()
-        self._perform_unlock(action)
-
-    def _perform_unlock(self, action):
-        if action == "close":
-            self._allow_close = True
-            self.close()
-        elif action == "settings":
-            self.open_settings()
-        elif action == "new":
-            self.new_exam()
-        else:
-            self.show_main()
-
-    def request_close(self):
-        if self._kiosk_active:
-            self._request_unlock("close")
-            return
-        self.close()
 
     def toggle_fullscreen(self):
         if self.isFullScreen():
@@ -1046,30 +954,7 @@ class ExamApp(QMainWindow):
         if t:
             t.stop()
 
-    # ------------------------------------------------------------------ 自动跟随
-    def _auto_follow_tick(self):
-        if self._closing:
-            return
-        try:
-            if not self._in_display:
-                return
-            if not as_bool(self.ui_conf.get("auto_follow"), True):
-                return
-            now = datetime.now()
-            exams = self.db.get_exams()
-            grouped = self.db.get_all_subjects()
-            target, target_state = schedule.pick_exam(exams, grouped, now)
-            if target is None:
-                return
-            current_state = session_state(self.all_subjects, now)
-            if schedule.exam_switch_needed(
-                self.current_uid, target, current_state, target_state
-            ):
-                logging.info("自动跟随切到考试：%s", target["name"])
-                self.show_display(target["id"])
-        except Exception:
-            logging.exception("自动跟随失败")
-
+    # ------------------------------------------------------------------ 启动自动进入
     def _auto_enter_display(self):
         now = datetime.now()
         exams = self.db.get_exams()
@@ -1411,7 +1296,6 @@ class ExamApp(QMainWindow):
 
     def _restart_self(self):
         logging.info("收到远程重载命令，准备重启")
-        self._allow_close = True
         self.config.save()
         if getattr(sys, "frozen", False):
             inner = 'timeout /t 2 >nul & start "" "%s"' % sys.executable
@@ -1466,18 +1350,12 @@ class ExamApp(QMainWindow):
 
     # ------------------------------------------------------------------ 其他
     def closeEvent(self, event):
-        if self._kiosk_active and not self._allow_close:
-            event.ignore()
-            self._request_unlock("close")
-            return
         self._closing = True
         self.cancel_clock()
         self.cancel_weather()
         self.weather_poll_timer.stop()
         self.sync_poll_timer.stop()
         self.sync_job_timer.stop()
-        self.auto_timer.stop()
-        allow_sleep()
         self.control_server.stop()
         try:
             w, h = self._normal_size

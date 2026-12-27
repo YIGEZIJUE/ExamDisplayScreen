@@ -1,4 +1,4 @@
-"""对话框：考试编辑、设置（五页签）、锁屏 PIN、在线大屏、关于。"""
+"""对话框：考试编辑、设置（五页签）、在线大屏、关于。"""
 
 import os
 import queue
@@ -6,8 +6,8 @@ import re
 import sqlite3
 import threading
 
-from PySide6.QtCore import QRegularExpression, Qt, QTimer
-from PySide6.QtGui import QBrush, QColor, QGuiApplication, QRegularExpressionValidator
+from PySide6.QtCore import Qt, QTimer
+from PySide6.QtGui import QBrush, QColor, QGuiApplication
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QApplication,
@@ -34,7 +34,6 @@ from PySide6.QtWidgets import (
 from app import control
 from app.autostart import is_enabled as autostart_enabled
 from app.autostart import set_enabled as set_autostart
-from app.lock import hash_pin, is_valid_pin
 from app.timeutil import (
     normalize_date,
     normalize_hhmm,
@@ -61,56 +60,6 @@ class _ScopedConfig:
         if key in self._overrides:
             return self._overrides[key]
         return self._base.get(key, default)
-
-
-# ---------------------------------------------------------------------------
-# 锁屏 PIN
-# ---------------------------------------------------------------------------
-class PinDialog(QDialog):
-    def __init__(self, parent, title="需要 PIN", hint=""):
-        super().__init__(parent)
-        self.setWindowTitle(title)
-        self.setModal(True)
-        self.setMinimumWidth(360)
-        root = QVBoxLayout(self)
-        root.setContentsMargins(22, 18, 22, 18)
-        root.setSpacing(10)
-        if hint:
-            label = QLabel(hint)
-            label.setWordWrap(True)
-            label.setStyleSheet("color: %s;" % theme.palette("dark")["fg_dim"])
-            root.addWidget(label)
-        self.edit = QLineEdit()
-        self.edit.setEchoMode(QLineEdit.Password)
-        self.edit.setMaxLength(8)
-        self.edit.setPlaceholderText("4–8 位数字")
-        self.edit.setValidator(QRegularExpressionValidator(QRegularExpression(r"^\d{0,8}$"), self))
-        self.edit.returnPressed.connect(self._check)
-        root.addWidget(self.edit)
-        self.error = QLabel("")
-        self.error.setStyleSheet("color: #ff5f6d;")
-        root.addWidget(self.error)
-        btns = QHBoxLayout()
-        btns.addStretch(1)
-        btns.addWidget(make_button("取消", self.reject))
-        btns.addWidget(make_button("确定", self._check, accent=True))
-        root.addLayout(btns)
-        self._pin = ""
-
-    def _check(self):
-        pin = self.edit.text().strip()
-        if not is_valid_pin(pin):
-            self.error.setText("PIN 需为 4–8 位数字")
-            return
-        self._pin = pin
-        self.accept()
-
-    def pin(self):
-        return self._pin
-
-    def showEvent(self, event):
-        super().showEvent(event)
-        self.edit.setFocus()
 
 
 # ---------------------------------------------------------------------------
@@ -765,34 +714,8 @@ class SettingsDialog(QDialog):
         lay.setContentsMargins(16, 16, 16, 16)
         lay.setSpacing(10)
 
-        kiosk_box = QGroupBox("锁屏（无人值守）")
-        kl = QVBoxLayout(kiosk_box)
-        self.kiosk_chk = QCheckBox("进入大屏后锁屏：隐藏按钮，拦截 Esc / F12 / Alt+F4")
-        self.kiosk_chk.setChecked(as_bool(self.ui_conf.get("kiosk"), False))
-        self.kiosk_chk.toggled.connect(self._update_pin_ui)
-        kl.addWidget(self.kiosk_chk)
-
-        pin_row = QHBoxLayout()
-        pin_row.addWidget(QLabel("退出 PIN："))
-        self.pin_edit = QLineEdit()
-        self.pin_edit.setEchoMode(QLineEdit.Password)
-        self.pin_edit.setMaxLength(8)
-        self.pin_edit.setPlaceholderText("4–8 位数字；留空 = 不修改")
-        pin_row.addWidget(self.pin_edit)
-        self.pin_state = QLabel("")
-        pin_row.addWidget(self.pin_state)
-        kl.addLayout(pin_row)
-        self.pin_hint = QLabel("忘记 PIN 时：删除 config.json 里的 ui.pin_hash，或运行 exam_display.py --unlock")
-        self.pin_hint.setWordWrap(True)
-        self.pin_hint.setStyleSheet("color: %s;" % theme.palette("dark")["fg_dim"])
-        kl.addWidget(self.pin_hint)
-        lay.addWidget(kiosk_box)
-
         auto_box = QGroupBox("场次与屏幕")
         ab = QVBoxLayout(auto_box)
-        self.auto_follow_chk = QCheckBox("自动跟随：一场考完自动切到下一场")
-        self.auto_follow_chk.setChecked(as_bool(self.ui_conf.get("auto_follow"), True))
-        ab.addWidget(self.auto_follow_chk)
 
         mode_row = QHBoxLayout()
         mode_row.addWidget(QLabel("展示范围："))
@@ -844,15 +767,7 @@ class SettingsDialog(QDialog):
         ab.addLayout(notice_row)
         lay.addWidget(auto_box)
         lay.addStretch(1)
-        self._update_pin_ui()
         return page
-
-    def _update_pin_ui(self):
-        on = self.kiosk_chk.isChecked()
-        self.pin_edit.setEnabled(on)
-        has = bool((self.ui_conf.get("pin_hash") or "").strip())
-        self.pin_state.setText("已设置" if has else "未设置")
-        self.pin_state.setStyleSheet("color: %s;" % ("#5fe0a8" if has else "#ffb648"))
 
     # ---------- 集控页 ----------
     def _build_control_tab(self):
@@ -1140,17 +1055,6 @@ class SettingsDialog(QDialog):
         accent = self._accent_value()
         if accent is None:
             return
-        kiosk = self.kiosk_chk.isChecked()
-        pin = self.pin_edit.text().strip()
-        pin_hash = (self.ui_conf.get("pin_hash") or "").strip()
-        if pin:
-            if not is_valid_pin(pin):
-                QMessageBox.warning(self, "提示", "PIN 需为 4–8 位数字")
-                return
-            pin_hash = hash_pin(pin)
-        if kiosk and not pin_hash:
-            QMessageBox.warning(self, "提示", "启用锁屏前请先设置 4–8 位数字 PIN")
-            return
 
         values = {
             "weather_location": self.loc_edit.text().strip(),
@@ -1177,9 +1081,6 @@ class SettingsDialog(QDialog):
             "clock_24h": self.chk_24h.isChecked(),
             "show_seconds": self.chk_seconds.isChecked(),
             "banner": self.banner_edit.text().strip(),
-            "kiosk": kiosk,
-            "pin_hash": pin_hash,
-            "auto_follow": self.auto_follow_chk.isChecked(),
             "notice": self.notice_edit.text().strip(),
             "screen": self.screen_combo.currentData() or "",
             "display_scale": str(self.display_scale_combo.currentData() or "auto"),

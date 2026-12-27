@@ -1,9 +1,8 @@
-"""大屏场次调度：显示哪些科目、自动跟随哪场考试（纯函数，便于测试）。"""
+"""大屏场次调度：显示哪些科目、启动时选哪场考试（纯函数，便于测试）。"""
 
 from datetime import datetime
 
 from .timeutil import (
-    next_occurrence,
     normalize_date,
     session_state,
     subject_status,
@@ -69,39 +68,3 @@ def pick_exam(exams, grouped, now=None):
         upcoming.sort(key=lambda item: item[0] or now)
         return upcoming[0][1], upcoming[0][2]
     return None, None
-
-
-def exam_switch_needed(current_uid, target_exam, current_state, target_state):
-    """自动跟随是否该切屏：当前考试已无场次，或目标考试正在开考。
-
-    正在显示的考试还在进行时绝不抢屏（多个考场同时考试时不会来回跳）；
-    上一场结束后切到下一场，也不会在休息时段抢走用户手动选中的考试。
-    """
-    if target_exam is None:
-        return False
-    target_uid = (target_exam.get("uid") or "").strip()
-    if not target_uid or target_uid == (current_uid or "").strip():
-        return False
-    if current_state and current_state.get("current") is not None:
-        return False
-    if target_state and target_state.get("current") is not None:
-        return True
-    if not current_state or current_state.get("finished"):
-        return True
-    return False
-
-
-def next_occurrence_text(subj, now=None):
-    """“明日 09:00 / 12-07 09:00”这样的下一场描述，供大屏摘要使用。"""
-    now = now or datetime.now()
-    occ = next_occurrence(subj, now)
-    if occ is None:
-        return ""
-    days = (occ.date() - now.date()).days
-    if days == 0:
-        prefix = "今天 "
-    elif days == 1:
-        prefix = "明日 "
-    else:
-        prefix = occ.strftime("%m-%d ") if occ.year == now.year else occ.strftime("%Y-%m-%d ")
-    return prefix + occ.strftime("%H:%M")

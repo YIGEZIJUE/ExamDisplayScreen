@@ -18,7 +18,6 @@ if PROJECT_ROOT not in sys.path:
 from app import control, schedule  # noqa: E402
 from app.config import Config  # noqa: E402
 from app.db import Database  # noqa: E402
-from app.lock import hash_pin, is_valid_pin, verify_pin  # noqa: E402
 from app.timeutil import (  # noqa: E402
     session_state,
     subject_end_datetime,
@@ -95,7 +94,7 @@ class ScheduleTest(unittest.TestCase):
             [s["name"] for s in schedule.display_subjects(empty, now, "today")], ["明天"]
         )
 
-    def test_pick_exam_and_switch(self):
+    def test_pick_exam(self):
         exams = [{"id": 1, "uid": "a", "name": "甲"}, {"id": 2, "uid": "b", "name": "乙"}]
         grouped = {
             1: [{"name": "语文", "start_time": "09:00", "end_time": "11:00", "subject_date": "2026-12-05"}],
@@ -104,12 +103,7 @@ class ScheduleTest(unittest.TestCase):
         now = datetime(2026, 12, 5, 10, 0)
         exam, state = schedule.pick_exam(exams, grouped, now)
         self.assertEqual(exam["uid"], "a")
-        # 正在显示的考试还在考，不该被另一个正在考的考试抢走
-        other_state = session_state(grouped[2], now)
-        self.assertFalse(schedule.exam_switch_needed("a", exams[1], state, other_state))
-        # 当前考试已结束，应切到下一场
-        finished = session_state(grouped[1], datetime(2026, 12, 5, 12, 0))
-        self.assertTrue(schedule.exam_switch_needed("a", exams[1], finished, other_state))
+        self.assertEqual(state["current"]["name"], "语文")
 
 
 class DbV5Test(TempDir):
@@ -178,6 +172,12 @@ INSERT INTO subjects(exam_id,name,start_time,end_time,subject_date) VALUES
 
 
 class ConfigV5Test(TempDir):
+    def test_unattended_keys_removed(self):
+        from app.config import DEFAULT_UI
+
+        for key in ("kiosk", "pin_hash", "auto_follow"):
+            self.assertNotIn(key, DEFAULT_UI)
+
     def test_undecryptable_secret_survives_update(self):
         path = self.path("c.json")
         cfg = Config(path)
@@ -406,17 +406,6 @@ class RuntimeCleanupV5Test(unittest.TestCase):
             self.assertTrue(os.path.exists(other))
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
-
-
-class LockTest(unittest.TestCase):
-    def test_pin(self):
-        self.assertFalse(is_valid_pin("12"))
-        self.assertTrue(is_valid_pin("1234"))
-        hashed = hash_pin("1234")
-        self.assertNotIn("1234", hashed)
-        self.assertTrue(verify_pin("1234", hashed))
-        self.assertFalse(verify_pin("4321", hashed))
-        self.assertFalse(verify_pin("", ""))
 
 
 if __name__ == "__main__":

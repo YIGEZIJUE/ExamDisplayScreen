@@ -1,7 +1,6 @@
 """考试信息大屏展示系统 —— 程序入口。
 
     python main.py            正常启动
-    python main.py --unlock   关闭锁屏（忘记 PIN 时的救援参数）
 
 界面层见 ui/，配置/数据/天气/集控见 app/。
 """
@@ -126,24 +125,6 @@ def _acquire_single_instance():
     return True
 
 
-def _handle_unlock_arg(cfg):
-    """--unlock：关闭锁屏并清空 PIN（忘记 PIN 时的救援手段）。"""
-    if "--unlock" not in sys.argv:
-        return False
-    try:
-        ui = cfg.section("ui")
-        ui["kiosk"] = False
-        ui["pin_hash"] = ""
-        cfg.save()
-        logging.info("已通过 --unlock 关闭锁屏")
-        QMessageBox.information(
-            None, APP_NAME, "已关闭锁屏并清空 PIN。\n现在可以正常操作，请在设置里重新设置。"
-        )
-    except Exception:
-        logging.exception("--unlock 执行失败")
-    return True
-
-
 def main():
     _set_logging()
     if not _acquire_single_instance():
@@ -169,8 +150,6 @@ def main():
     if not icon.isNull():
         app.setWindowIcon(icon)
     cfg = Config()
-    if _handle_unlock_arg(cfg):
-        return
     db = Database()
     win = ExamApp(cfg, db)
     win.show()
