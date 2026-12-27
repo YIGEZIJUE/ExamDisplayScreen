@@ -34,6 +34,7 @@ DEFAULT_UI = {
     "screen": "",             # 指定输出屏幕名称；空 = 主屏
     "display_scale": "auto",  # auto / 0.8 / 1.0 / 1.25 / 1.5 / 2.0
     "display_mode": "all",    # all / today / next
+    "touch_mode": True,       # 触屏模式：大按钮 / 大行高 / 拖动滚动
     "progress_bar": True,     # 当前场次剩余时间进度条
 }
 

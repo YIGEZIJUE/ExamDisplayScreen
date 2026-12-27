@@ -9,13 +9,14 @@ import sqlite3
 import sys
 import tempfile
 import unittest
+import unittest.mock as mock
 from datetime import datetime
 
 PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if PROJECT_ROOT not in sys.path:
     sys.path.insert(0, PROJECT_ROOT)
 
-from app import control, schedule  # noqa: E402
+from app import control, elevation, schedule  # noqa: E402
 from app.config import Config  # noqa: E402
 from app.db import Database  # noqa: E402
 from app.timeutil import (  # noqa: E402
@@ -406,6 +407,48 @@ class RuntimeCleanupV5Test(unittest.TestCase):
             self.assertTrue(os.path.exists(other))
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
+
+
+class ElevationTest(unittest.TestCase):
+    def test_is_admin_returns_bool(self):
+        self.assertIsInstance(elevation.is_admin(), bool)
+
+    def test_ensure_admin_starts_elevated_copy(self):
+        with mock.patch.object(elevation, "is_admin", return_value=False):
+            with mock.patch.object(elevation, "_runas", return_value=42) as runas:
+                self.assertFalse(elevation.ensure_admin(["main.py"]))
+                self.assertEqual(runas.call_count, 1)
+                exe, params = runas.call_args[0]
+                self.assertTrue(exe)
+                self.assertIn("main.py", params)
+
+    def test_ensure_admin_skips_when_already_admin(self):
+        with mock.patch.object(elevation, "is_admin", return_value=True):
+            with mock.patch.object(elevation, "_runas") as runas:
+                self.assertTrue(elevation.ensure_admin(["main.py"]))
+                runas.assert_not_called()
+
+    def test_ensure_admin_falls_back_when_uac_cancelled(self):
+        with mock.patch.object(elevation, "is_admin", return_value=False):
+            with mock.patch.object(elevation, "_runas", return_value=5):
+                self.assertTrue(elevation.ensure_admin(["main.py"]))
+
+    def test_relaunch_command_contains_args(self):
+        exe, params = elevation.relaunch_command(["main.py", "--foo", "bar baz"])
+        self.assertTrue(exe)
+        self.assertIn("main.py", params)
+        self.assertIn("--foo", params)
+        self.assertIn("bar baz", params)
+
+    def test_touch_stylesheet(self):
+        from ui import theme
+
+        pal = theme.palette("dark")
+        normal = theme.build_stylesheet(pal, touch=False)
+        touch = theme.build_stylesheet(pal, touch=True)
+        self.assertNotIn("min-height: 42px", normal)
+        self.assertIn("min-height: 42px", touch)
+        self.assertIn("18px", touch)
 
 
 if __name__ == "__main__":

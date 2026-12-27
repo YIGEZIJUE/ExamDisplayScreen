@@ -22,6 +22,7 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QProgressBar,
     QScrollArea,
+    QScroller,
     QSizePolicy,
     QStackedWidget,
     QTableWidget,
@@ -107,6 +108,7 @@ class ExamApp(QMainWindow):
         )
         self.scale = as_float(self.ui_conf.get("font_scale"), 1.0)
         self.display_scale = 1.0
+        self.touch_mode = as_bool(self.ui_conf.get("touch_mode"), True)
         self.weather = WeatherFetcher(self.config)
         self.control_server = control.ControlServer()
 
@@ -133,7 +135,9 @@ class ExamApp(QMainWindow):
         self._sync_busy = False
         self._display_title_full = ""
 
-        apply_theme(QApplication.instance(), self.theme_palette, self.scale, self.family)
+        apply_theme(
+            QApplication.instance(), self.theme_palette, self.scale, self.family, touch=self.touch_mode
+        )
         self.setWindowTitle("%s %s" % (APP_NAME, __version__))
         self.setWindowIcon(load_icon(resource_path("assets", "app.ico")))
         self._normal_size = (
@@ -174,6 +178,7 @@ class ExamApp(QMainWindow):
         self._build_stack()
         self._apply_visibility()
         self._apply_fonts()
+        self._apply_touch_mode()
         if as_bool(self.config.get("fullscreen"), True) or (self.ui_conf.get("screen") or "").strip():
             self._apply_target_screen()
 
@@ -281,6 +286,9 @@ class ExamApp(QMainWindow):
         self.sync_btn.setVisible(False)
         header.addWidget(self.sync_btn)
         header.addWidget(make_button("设置", self.open_settings))
+        self.main_fullscreen_btn = make_button("全屏", self.toggle_fullscreen)
+        header.addWidget(self.main_fullscreen_btn)
+        header.addWidget(make_button("退出", self.close, danger=True))
         root.addLayout(header)
 
         self.tip_label = QLabel(
@@ -344,6 +352,9 @@ class ExamApp(QMainWindow):
         self.display_sync_chip.setObjectName("chip")
         self.display_sync_chip.setVisible(False)
         header.addWidget(self.display_sync_chip)
+        self.display_fullscreen_btn = make_button("全屏", self.toggle_fullscreen)
+        header.addWidget(self.display_fullscreen_btn)
+        header.addWidget(make_button("退出", self.close, danger=True))
         root.addWidget(self.display_header)
 
         # 标题单独占一行、铺满整页宽度居中，避免被左右按钮挤偏
@@ -437,6 +448,7 @@ class ExamApp(QMainWindow):
         self.subject_title.setStyleSheet("color: %s;" % self.theme_palette["accent"])
         sl.addWidget(self.subject_title)
         scroll = QScrollArea()
+        self.subject_scroll = scroll
         scroll.setWidgetResizable(True)
         scroll.setFrameShape(QFrame.NoFrame)
         scroll.setStyleSheet("QScrollArea { background: transparent; }")
@@ -490,14 +502,18 @@ class ExamApp(QMainWindow):
             self.ui_conf.get("theme"), self.ui_conf.get("accent") or ""
         )
         self.scale = max(0.7, min(2.0, as_float(self.ui_conf.get("font_scale"), 1.0)))
+        self.touch_mode = as_bool(self.ui_conf.get("touch_mode"), True)
         self._compute_display_scale()
-        apply_theme(QApplication.instance(), self.theme_palette, self.scale, self.family)
+        apply_theme(
+            QApplication.instance(), self.theme_palette, self.scale, self.family, touch=self.touch_mode
+        )
         self._setup_fonts()
         self._apply_fonts()
         self._restyle_labels()
         self._apply_visibility()
         self._apply_banner()
         self._apply_notice()
+        self._apply_touch_mode()
         self._update_chrome()
         if self._in_display and rebuild_rows:
             self._display_filter_key = None
@@ -550,7 +566,34 @@ class ExamApp(QMainWindow):
         self.notice_label.set_text(notice)
         self.notice_frame.setVisible(bool(notice))
 
+    def _apply_touch_mode(self):
+        """触屏模式：大行高 + 列表可拖动滚动（QScroller）。"""
+        self.touch_mode = as_bool(self.ui_conf.get("touch_mode"), True)
+        try:
+            vh = self.exam_table.verticalHeader()
+            vh.setMinimumSectionSize(56 if self.touch_mode else 28)
+            vh.setDefaultSectionSize(56 if self.touch_mode else 34)
+            self.subject_list_layout.setSpacing(12 if self.touch_mode else 8)
+            for target in (self.exam_table.viewport(), self.subject_scroll.viewport()):
+                QScroller.ungrabGesture(target)
+                if self.touch_mode:
+                    QScroller.grabGesture(target, QScroller.LeftMouseButtonGesture)
+        except Exception:
+            logging.debug("设置触屏模式失败", exc_info=True)
+        self._apply_exam_row_heights()
+
+    def _apply_exam_row_heights(self):
+        if not self.touch_mode:
+            return
+        for row in range(self.exam_table.rowCount()):
+            if self.exam_table.rowHeight(row) < 56:
+                self.exam_table.setRowHeight(row, 56)
+
     def _update_chrome(self):
+        label = "退出全屏" if self.isFullScreen() else "全屏"
+        for btn in (getattr(self, "main_fullscreen_btn", None), getattr(self, "display_fullscreen_btn", None)):
+            if btn is not None:
+                btn.setText(label)
         hide = self._in_display and (self.isFullScreen() or self.isMaximized())
         self.display_header.setVisible(not hide)
 
@@ -1002,6 +1045,7 @@ class ExamApp(QMainWindow):
             if ex["id"] == selected_id:
                 self.exam_table.selectRow(r)
         self.exam_table.resizeRowsToContents()
+        self._apply_exam_row_heights()
         self.count_label.setText("共 %d 场考试" % len(rows))
 
     def _on_exam_double_clicked(self, row, _column):

@@ -6,7 +6,7 @@
 
 APP_NAME = "考试信息大屏展示系统"
 APP_ID = "ExamDisplayScreen"
-__version__ = "5.3.0"
+__version__ = "5.4.0"
 __release_date__ = "2026-12-27"
 
 # 集控快照协议版本：改结构时 +1，显示端据此拒绝/提示升级

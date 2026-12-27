@@ -25,9 +25,9 @@ def pick_family():
     return "Arial"
 
 
-def apply_theme(app, palette, scale=1.0, family=None):
+def apply_theme(app, palette, scale=1.0, family=None, touch=False):
     family = family or pick_family()
-    app.setStyleSheet(build_stylesheet(palette, scale=scale, family=family))
+    app.setStyleSheet(build_stylesheet(palette, scale=scale, family=family, touch=touch))
     app.setFont(QFont(family, max(8, int(round(10 * scale)))))
     return family
 

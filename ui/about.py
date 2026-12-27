@@ -6,6 +6,7 @@ import webbrowser
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QDialog, QHBoxLayout, QLabel, QVBoxLayout
 
+from app.elevation import is_admin
 from app.paths import LOG_PATH, STORAGE_DIR
 from app.version import APP_NAME, PROJECT_URL, __release_date__, __version__
 
@@ -30,7 +31,10 @@ class AboutDialog(QDialog):
         title.setFont(f)
         root.addWidget(title)
 
-        version = QLabel("版本 %s · %s" % (__version__, __release_date__))
+        version = QLabel(
+            "版本 %s · %s · 当前权限：%s"
+            % (__version__, __release_date__, "管理员" if is_admin() else "标准用户")
+        )
         root.addWidget(version)
 
         desc = QLabel(

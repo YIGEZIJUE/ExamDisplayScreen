@@ -17,6 +17,7 @@ from PySide6.QtWidgets import QApplication, QMessageBox
 
 from app.config import Config
 from app.db import Database
+from app.elevation import ensure_admin
 from app.paths import (
     LOG_PATH,
     STARTUP_RUN_NAME,
@@ -127,6 +128,9 @@ def _acquire_single_instance():
 
 def main():
     _set_logging()
+    # 非管理员时自动通过 UAC 以管理员身份重启；用户在 UAC 里取消则继续以当前权限运行
+    if not ensure_admin():
+        return
     if not _acquire_single_instance():
         return
     # 先给当前解包目录打标记，再清理上次异常退出留下的同名标记目录

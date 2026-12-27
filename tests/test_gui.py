@@ -351,7 +351,7 @@ class DisplayV5Test(GuiCase):
         server.stop()
         host_db.close()
 
-    def test_no_exit_or_fullscreen_buttons(self):
+    def test_exit_and_fullscreen_buttons_restored(self):
         from PySide6.QtWidgets import QPushButton
 
         exam_id = self.make_exam()
@@ -361,13 +361,32 @@ class DisplayV5Test(GuiCase):
         win.show_display(exam_id)
         _APP.processEvents()
         texts = [b.text() for b in win.findChildren(QPushButton)]
-        self.assertNotIn("退出", texts)
-        self.assertNotIn("全屏", texts)
-        self.assertNotIn("退出全屏", texts)
-        # 没有锁屏：Esc / 返回按钮立即回列表
+        self.assertIn("退出", texts)
+        self.assertTrue("全屏" in texts or "退出全屏" in texts)
+        self.assertIn("← 返回考试列表", texts)
+        # 无锁屏：Esc / 返回按钮立即回列表
         win.go_back()
         _APP.processEvents()
         self.assertIs(win.stack.currentWidget(), win.main_page)
+        win.close()
+
+    def test_touch_mode_default_and_toggle(self):
+        exam_id = self.make_exam()
+        win = ExamApp(self.cfg, self.db)
+        win.show()
+        _APP.processEvents()
+        self.assertTrue(win.touch_mode)
+        self.assertIn("min-height: 42px", _APP.styleSheet())
+        win.show_display(exam_id)
+        _APP.processEvents()
+        win.go_back()
+        _APP.processEvents()
+        self.assertGreaterEqual(win.exam_table.rowHeight(0), 56)
+        self.cfg.set_section("ui", {"touch_mode": False})
+        win.apply_ui()
+        _APP.processEvents()
+        self.assertFalse(win.touch_mode)
+        self.assertNotIn("min-height: 42px", _APP.styleSheet())
         win.close()
 
     def test_display_scale_and_notice(self):

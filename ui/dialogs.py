@@ -697,6 +697,10 @@ class SettingsDialog(QDialog):
         cl.addWidget(self.chk_seconds)
         cl.addStretch(1)
         lay.addWidget(clock_box)
+
+        self.touch_chk = QCheckBox("触屏模式（大按钮、大行高、列表可拖动滚动）")
+        self.touch_chk.setChecked(as_bool(self.ui_conf.get("touch_mode"), True))
+        lay.addWidget(self.touch_chk)
         lay.addStretch(1)
         return page
 
@@ -1085,6 +1089,7 @@ class SettingsDialog(QDialog):
             "screen": self.screen_combo.currentData() or "",
             "display_scale": str(self.display_scale_combo.currentData() or "auto"),
             "display_mode": self.display_mode_combo.currentData() or "all",
+            "touch_mode": self.touch_chk.isChecked(),
             "progress_bar": self.progress_chk.isChecked(),
         })
         token_now = self.token_edit.text().strip()

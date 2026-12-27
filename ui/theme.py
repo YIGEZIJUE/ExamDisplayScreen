@@ -92,8 +92,8 @@ def palette(theme="dark", accent=""):
     return base
 
 
-def build_stylesheet(p, scale=1.0, family="Microsoft YaHei UI"):
-    """生成整套 QSS；scale 控制字号缩放。"""
+def build_stylesheet(p, scale=1.0, family="Microsoft YaHei UI", touch=False):
+    """生成整套 QSS；scale 控制字号缩放，touch 放大按钮 / 输入框 / 行高与滚动条等触屏目标。"""
     def fs(pt):
         return max(8, int(round(pt * scale)))
 
@@ -113,7 +113,7 @@ def build_stylesheet(p, scale=1.0, family="Microsoft YaHei UI"):
     pressed = p["pressed"]
     input_bg = p["input_bg"]
 
-    return f"""
+    qss = f"""
 * {{ font-family: "{family}"; }}
 QMainWindow, QDialog {{ background-color: {bg}; }}
 QStackedWidget#pageStack {{ background-color: {bg}; }}
@@ -218,3 +218,27 @@ QToolTip {{
     font-size: {fs(10)}pt;
 }}
 """
+    if touch:
+        qss += f"""
+/* 触屏模式：更大的可点击目标与滚动条 */
+QPushButton {{ min-height: 42px; padding: 10px 24px; font-size: {fs(13)}pt; border-radius: 12px; }}
+QPushButton#accent, QPushButton#danger {{ min-height: 44px; }}
+QLineEdit, QSpinBox, QComboBox {{ min-height: 34px; padding: 10px 12px; font-size: {fs(12)}pt; }}
+QPlainTextEdit {{ padding: 10px; font-size: {fs(11)}pt; }}
+QTableWidget {{ font-size: {fs(12)}pt; }}
+QTableWidget::item {{ padding: 14px 8px; }}
+QTableWidget#editTable::item {{ padding: 4px 6px; }}
+QHeaderView::section {{ padding: 12px 8px; font-size: {fs(12)}pt; }}
+QCheckBox, QRadioButton {{ spacing: 12px; font-size: {fs(13)}pt; padding: 4px 0px; }}
+QCheckBox::indicator {{ width: 24px; height: 24px; border-radius: 6px; }}
+QRadioButton::indicator {{ width: 22px; height: 22px; border-radius: 11px; }}
+QScrollBar:vertical {{ width: 18px; }}
+QScrollBar:horizontal {{ height: 18px; }}
+QScrollBar::handle:vertical, QScrollBar::handle:horizontal {{ border-radius: 9px; min-height: 48px; min-width: 48px; }}
+QSlider::groove:horizontal {{ height: 10px; border-radius: 5px; }}
+QSlider::handle:horizontal {{ width: 30px; margin: -10px 0; border-radius: 15px; }}
+QTabBar::tab {{ padding: 12px 22px; font-size: {fs(12)}pt; }}
+QMessageBox QPushButton {{ min-height: 40px; }}
+"""
+    return qss
+
