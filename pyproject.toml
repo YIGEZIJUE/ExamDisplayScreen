@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "exam-display-screen"
-version = "5.4.0"
+version = "6.0.0"
 description = "面向考场 / 教务场景的 Windows 大屏考试信息展示系统"
 readme = "README.md"
 requires-python = ">=3.10"

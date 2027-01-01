@@ -1,98 +1,38 @@
-"""主窗口：考试列表 + 大屏展示 + 集控（服务端 / 客户端 / 看板）。"""
+"""主窗口（协调层）：数据读取、计时器、天气/集控后台任务与页面切换。
+
+界面控件分别在 ``ui/exam_list_page.py`` 与 ``ui/display_page.py``；
+本文件不再创建大屏/列表的具体控件，只负责把它们和业务状态连起来。
+"""
 
 import logging
 import os
 import queue
 import socket
+import sqlite3
 import sys
 import threading
 from datetime import datetime
 
-from PySide6.QtCore import QProcess, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QFont, QFontMetrics, QKeySequence, QShortcut
-from PySide6.QtWidgets import (
-    QAbstractItemView,
-    QApplication,
-    QFrame,
-    QHBoxLayout,
-    QHeaderView,
-    QLabel,
-    QLineEdit,
-    QMainWindow,
-    QMessageBox,
-    QProgressBar,
-    QScrollArea,
-    QScroller,
-    QSizePolicy,
-    QStackedWidget,
-    QTableWidget,
-    QTableWidgetItem,
-    QVBoxLayout,
-    QWidget,
-)
+from PySide6.QtCore import QProcess, Qt, QTimer
+from PySide6.QtGui import QKeySequence, QShortcut
+from PySide6.QtWidgets import QApplication, QMainWindow, QMessageBox, QStackedWidget
 
 from app import control, schedule
 from app.config import Config
 from app.db import Database
 from app.paths import resource_path
-from app.timeutil import (
-    exam_date_range,
-    exam_today_status,
-    format_clock,
-    format_date,
-    next_occurrence,
-    next_tick_delay,
-    parse_minutes,
-    session_state,
-    subject_status,
-    subject_window,
-)
+from app.timeutil import exam_date_range, exam_today_status, format_clock, format_date, next_tick_delay
 from app.util import as_bool, as_float, as_int
 from app.version import APP_NAME, __version__
 from app.weather import WeatherFetcher
 
 from . import theme
-from .common import (
-    MarqueeLabel,
-    apply_theme,
-    display_scale_for,
-    fade_in,
-    load_icon,
-    make_button,
-    pick_family,
-    polish,
-    pulse,
-)
+from .common import apply_theme, build_fonts, display_scale_for, fade_in, load_icon, pick_family
+from .display_page import DisplayPage
+from .exam_list_page import ExamListPage
 
 WEATHER_REFRESH_SEC = 1200
 WEATHER_RETRY_SEC = 60
-
-
-def format_minutes(minutes):
-    """把分钟数写成“1 小时 10 分 / 25 分钟”。"""
-    try:
-        minutes = max(int(minutes), 0)
-    except (TypeError, ValueError):
-        return "-"
-    if minutes <= 0:
-        return "不到 1 分钟"
-    if minutes < 60:
-        return "%d 分钟" % minutes
-    return "%d 小时 %02d 分" % (minutes // 60, minutes % 60)
-
-
-class ExamTable(QTableWidget):
-    """考试列表：回车进入大屏（双击由 cellDoubleClicked 处理）。"""
-
-    enterPressed = Signal(int)
-
-    def keyPressEvent(self, event):
-        if event.key() in (Qt.Key_Return, Qt.Key_Enter):
-            row = self.currentRow()
-            if row >= 0:
-                self.enterPressed.emit(row)
-                return
-        super().keyPressEvent(event)
 
 
 class ExamApp(QMainWindow):
@@ -109,6 +49,7 @@ class ExamApp(QMainWindow):
         self.scale = as_float(self.ui_conf.get("font_scale"), 1.0)
         self.display_scale = 1.0
         self.touch_mode = as_bool(self.ui_conf.get("touch_mode"), True)
+        self.fonts = None
         self.weather = WeatherFetcher(self.config)
         self.control_server = control.ControlServer()
 
@@ -116,14 +57,9 @@ class ExamApp(QMainWindow):
         self.current_uid = ""
         self.all_subjects = []
         self.subjects = []
-        self.subject_rows = []
         self._in_display = False
         self._closing = False
         self._display_filter_key = None
-        self._last_clock_text = ""
-        self._last_date_text = ""
-        self._last_summary_text = ""
-        self._last_weather_at = None
         self._weather_ok = False
         self._last_sync_error = ""
         self._sync_failures = 0
@@ -133,7 +69,7 @@ class ExamApp(QMainWindow):
         self._weather_fetch_loc = None
         self._sync_queue = queue.Queue()
         self._sync_busy = False
-        self._display_title_full = ""
+        self._last_deleted = None
 
         apply_theme(
             QApplication.instance(), self.theme_palette, self.scale, self.family, touch=self.touch_mode
@@ -148,8 +84,7 @@ class ExamApp(QMainWindow):
         self.setMinimumSize(880, 600)
 
         self._compute_display_scale()
-        self._setup_fonts()
-        self._setup_shortcuts()
+        self.fonts = build_fonts(self.family, self.scale, self.display_scale)
 
         # 定时器只创建一次，反复进出大屏时复用
         self.clock_timer = QTimer(self)
@@ -176,75 +111,51 @@ class ExamApp(QMainWindow):
         self.sync_job_timer.timeout.connect(lambda: self.sync_now())
 
         self._build_stack()
+        self._setup_shortcuts()
         self._apply_visibility()
-        self._apply_fonts()
-        self._apply_touch_mode()
+        self._apply_banner()
+        self._apply_notice()
+        self._update_chrome()
+        self.statusBar().showMessage("就绪", 2000)
         if as_bool(self.config.get("fullscreen"), True) or (self.ui_conf.get("screen") or "").strip():
             self._apply_target_screen()
-
         if as_bool(self.config.get("fullscreen"), True):
             self.showFullScreen()
         if as_bool(self.config.get("auto_enter_display"), False):
             QTimer.singleShot(150, self._auto_enter_display)
         QTimer.singleShot(0, self.reconfigure_control)
-        self._update_chrome()
 
-    # ------------------------------------------------------------------ 字体 / 快捷键
-    @staticmethod
-    def _font(family, pt, bold=False):
-        fnt = QFont(family)
-        fnt.setPointSize(max(6, int(round(pt))))
-        fnt.setBold(bold)
-        return fnt
+    # ------------------------------------------------------------------ 构建界面
+    def _build_stack(self):
+        self.stack = QStackedWidget(self)
+        self.stack.setObjectName("pageStack")
+        self.setCentralWidget(self.stack)
+        self.list_page = ExamListPage(self.theme_palette, self.fonts, self.touch_mode, self)
+        self.display_page = DisplayPage(self.theme_palette, self.fonts, self.touch_mode, self)
+        self.main_page = self.list_page
+        self.stack.addWidget(self.list_page)
+        self.stack.addWidget(self.display_page)
 
-    def _setup_fonts(self):
-        def f(pt, bold=False):
-            return self._font(self.family, pt * self.scale, bold)
+        page = self.list_page
+        page.new_requested.connect(self.new_exam)
+        page.edit_requested.connect(self.edit_exam)
+        page.duplicate_requested.connect(self.duplicate_exam)
+        page.delete_requested.connect(self.delete_exam)
+        page.enter_requested.connect(self.enter_display)
+        page.settings_requested.connect(self.open_settings)
+        page.fullscreen_requested.connect(self.toggle_fullscreen)
+        page.exit_requested.connect(self.close)
+        page.sync_requested.connect(lambda: self.sync_now(True))
+        page.clients_requested.connect(self.open_clients)
+        page.filter_changed.connect(self.refresh_exam_list)
+        page.exam_enter.connect(self._enter_row)
 
-        ds = max(0.6, self.display_scale)
-        self.title_font = f(20, True)
-        self.body_font = f(12)
-        self.body_bold_font = f(13, True)
-        self.small_font = f(10)
+        display = self.display_page
+        display.back_requested.connect(self.go_back)
+        display.fullscreen_requested.connect(self.toggle_fullscreen)
+        display.exit_requested.connect(self.close)
 
-        self.display_title_font = f(20 * ds, True)
-        self.banner_font = f(13 * ds, True)
-        self.summary_font = f(14 * ds, True)
-        self.weather_font = f(14 * ds)
-        self.weather_title_font = f(11 * ds, True)
-        self.subject_title_font = f(11 * ds, True)
-        self.subject_name_font = f(15 * ds, True)
-        self.subject_time_font = f(11 * ds)
-        self.subject_note_font = f(10 * ds)
-        self.status_font = f(11 * ds)
-        self.clock_date_font = f(14 * ds)
-        self.notice_font = f(12 * ds)
-
-    def _apply_fonts(self):
-        for widget, font in (
-            (self.title_label, self.title_font),
-            (self.tip_label, self.small_font),
-            (self.filter_edit, self.body_font),
-            (self.count_label, self.small_font),
-            (self.display_title, self.display_title_font),
-            (self.banner_label, self.banner_font),
-            (self.summary_label, self.summary_font),
-            (self.clock_date_label, self.clock_date_font),
-            (self.weather_label, self.weather_font),
-            (self.weather_title, self.weather_title_font),
-            (self.subject_title, self.subject_title_font),
-            (self.notice_label, self.notice_font),
-        ):
-            widget.setFont(font)
-        self.notice_label.refresh()
-        for row in self.subject_rows:
-            row["name"].setFont(self.subject_name_font)
-            row["time"].setFont(self.subject_time_font)
-            row["status"].setFont(self.status_font)
-            if row.get("note") is not None:
-                row["note"].setFont(self.subject_note_font)
-        self._adjust_clock_font()
-        self._elide_labels()
+        self.show_main()
 
     def _setup_shortcuts(self):
         QShortcut(QKeySequence("F11"), self, self.toggle_fullscreen)
@@ -252,218 +163,8 @@ class ExamApp(QMainWindow):
         QShortcut(QKeySequence("F12"), self, self.close)
         QShortcut(QKeySequence("Ctrl+,"), self, self.open_settings)
         QShortcut(QKeySequence("Ctrl+N"), self, self.new_exam)
-
-    # ------------------------------------------------------------------ 构建界面
-    def _build_stack(self):
-        self.stack = QStackedWidget(self)
-        self.stack.setObjectName("pageStack")
-        self.setCentralWidget(self.stack)
-        self.main_page = self._build_main_page()
-        self.display_page = self._build_display_page()
-        self.stack.addWidget(self.main_page)
-        self.stack.addWidget(self.display_page)
-        self.show_main()
-
-    def _build_main_page(self):
-        page = QWidget()
-        root = QVBoxLayout(page)
-        root.setContentsMargins(28, 18, 28, 18)
-        root.setSpacing(12)
-
-        header = QHBoxLayout()
-        self.title_label = QLabel(APP_NAME)
-        self.title_label.setFont(self.title_font)
-        self.title_label.setStyleSheet("color: %s;" % self.theme_palette["accent"])
-        header.addWidget(self.title_label, 1)
-        self.sync_chip = QLabel("")
-        self.sync_chip.setObjectName("chip")
-        self.sync_chip.setVisible(False)
-        header.addWidget(self.sync_chip)
-        self.clients_btn = make_button("在线大屏", self.open_clients)
-        self.clients_btn.setVisible(False)
-        header.addWidget(self.clients_btn)
-        self.sync_btn = make_button("同步", lambda: self.sync_now(True))
-        self.sync_btn.setVisible(False)
-        header.addWidget(self.sync_btn)
-        header.addWidget(make_button("设置", self.open_settings))
-        self.main_fullscreen_btn = make_button("全屏", self.toggle_fullscreen)
-        header.addWidget(self.main_fullscreen_btn)
-        header.addWidget(make_button("退出", self.close, danger=True))
-        root.addLayout(header)
-
-        self.tip_label = QLabel(
-            "双击考试可直接进入大屏 · 可选行后按 Enter 进入 · F11 全屏 · Esc 返回 · F12 退出"
-        )
-        self.tip_label.setFont(self.small_font)
-        self.tip_label.setStyleSheet("color: %s;" % self.theme_palette["fg_dim"])
-        root.addWidget(self.tip_label)
-
-        filter_row = QHBoxLayout()
-        self.filter_edit = QLineEdit()
-        self.filter_edit.setPlaceholderText("筛选考试 / 科目 / 考场…")
-        self.filter_edit.setFont(self.body_font)
-        self.filter_edit.setClearButtonEnabled(True)
-        self.filter_edit.textChanged.connect(self.refresh_exam_list)
-        filter_row.addWidget(self.filter_edit, 1)
-        self.count_label = QLabel("")
-        self.count_label.setFont(self.small_font)
-        self.count_label.setStyleSheet("color: %s;" % self.theme_palette["fg_dim"])
-        filter_row.addWidget(self.count_label)
-        root.addLayout(filter_row)
-
-        self.exam_table = ExamTable(0, 4)
-        self.exam_table.setHorizontalHeaderLabels(["考试名称", "考试日期", "科目数", "今日状态"])
-        self.exam_table.setSelectionBehavior(QAbstractItemView.SelectRows)
-        self.exam_table.setSelectionMode(QAbstractItemView.SingleSelection)
-        self.exam_table.setEditTriggers(QAbstractItemView.NoEditTriggers)
-        self.exam_table.setShowGrid(False)
-        self.exam_table.verticalHeader().setVisible(False)
-        self.exam_table.horizontalHeader().setSectionResizeMode(0, QHeaderView.Stretch)
-        for col, wd in ((1, 130), (2, 90), (3, 130)):
-            self.exam_table.horizontalHeader().setSectionResizeMode(col, QHeaderView.Fixed)
-            self.exam_table.setColumnWidth(col, wd)
-        self.exam_table.setVerticalScrollMode(QAbstractItemView.ScrollPerPixel)
-        self.exam_table.cellDoubleClicked.connect(self._on_exam_double_clicked)
-        self.exam_table.enterPressed.connect(self._on_exam_enter)
-        root.addWidget(self.exam_table, 1)
-
-        btns = QHBoxLayout()
-        btns.addWidget(make_button("新建考试", self.new_exam, accent=True))
-        btns.addWidget(make_button("修改考试", self.edit_exam))
-        btns.addWidget(make_button("复制考试", self.duplicate_exam))
-        btns.addWidget(make_button("删除考试", self.delete_exam, danger=True))
-        btns.addStretch(1)
-        btns.addWidget(make_button("进入考试大屏", self.enter_display, accent=True))
-        root.addLayout(btns)
-        return page
-
-    def _build_display_page(self):
-        page = QWidget()
-        root = QVBoxLayout(page)
-        root.setContentsMargins(20, 14, 20, 16)
-        root.setSpacing(8)
-
-        self.display_header = QWidget()
-        header = QHBoxLayout(self.display_header)
-        header.setContentsMargins(0, 0, 0, 0)
-        header.addWidget(make_button("← 返回考试列表", self.go_back))
-        header.addStretch(1)
-        self.display_sync_chip = QLabel("")
-        self.display_sync_chip.setObjectName("chip")
-        self.display_sync_chip.setVisible(False)
-        header.addWidget(self.display_sync_chip)
-        self.display_fullscreen_btn = make_button("全屏", self.toggle_fullscreen)
-        header.addWidget(self.display_fullscreen_btn)
-        header.addWidget(make_button("退出", self.close, danger=True))
-        root.addWidget(self.display_header)
-
-        # 标题单独占一行、铺满整页宽度居中，避免被左右按钮挤偏
-        self.banner_label = QLabel("")
-        self.banner_label.setFont(self.banner_font)
-        self.banner_label.setStyleSheet("color: %s;" % self.theme_palette["accent"])
-        self.banner_label.setAlignment(Qt.AlignCenter)
-        self.banner_label.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
-        self.banner_label.setVisible(False)
-        root.addWidget(self.banner_label)
-
-        self.display_title = QLabel("")
-        self.display_title.setTextFormat(Qt.PlainText)
-        self.display_title.setFont(self.display_title_font)
-        self.display_title.setStyleSheet("color: %s;" % self.theme_palette["accent"])
-        self.display_title.setAlignment(Qt.AlignCenter)
-        self.display_title.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
-        root.addWidget(self.display_title)
-
-        self.summary_label = QLabel("")
-        self.summary_label.setTextFormat(Qt.PlainText)
-        self.summary_label.setFont(self.summary_font)
-        self.summary_label.setStyleSheet("color: %s;" % self.theme_palette["hot"])
-        self.summary_label.setAlignment(Qt.AlignCenter)
-        self.summary_label.setWordWrap(True)
-        root.addWidget(self.summary_label)
-
-        self.progress_bar = QProgressBar()
-        self.progress_bar.setRange(0, 100)
-        self.progress_bar.setTextVisible(True)
-        self.progress_bar.setFixedHeight(18)
-        self.progress_bar.setVisible(False)
-        root.addWidget(self.progress_bar)
-
-        self.notice_frame = QFrame()
-        self.notice_frame.setObjectName("notice")
-        nl = QHBoxLayout(self.notice_frame)
-        nl.setContentsMargins(14, 0, 14, 0)
-        self.notice_label = MarqueeLabel("")
-        self.notice_label.set_color(self.theme_palette["accent"])
-        nl.addWidget(self.notice_label)
-        self.notice_frame.setVisible(False)
-        root.addWidget(self.notice_frame)
-
-        content = QHBoxLayout()
-        content.setSpacing(20)
-
-        self.clock_box = QWidget()
-        cl = QVBoxLayout(self.clock_box)
-        cl.setSpacing(8)
-        cl.addStretch(1)
-        self.clock_label = QLabel("00:00:00")
-        self.clock_label.setAlignment(Qt.AlignCenter)
-        self.clock_label.setStyleSheet("color: %s;" % self.theme_palette["fg"])
-        cl.addWidget(self.clock_label)
-        self.clock_date_label = QLabel("")
-        self.clock_date_label.setFont(self.clock_date_font)
-        self.clock_date_label.setAlignment(Qt.AlignCenter)
-        self.clock_date_label.setStyleSheet("color: %s;" % self.theme_palette["fg_dim"])
-        cl.addWidget(self.clock_date_label)
-        cl.addStretch(1)
-        content.addWidget(self.clock_box, 5)
-
-        self.right_col = QWidget()
-        rl = QVBoxLayout(self.right_col)
-        rl.setContentsMargins(0, 0, 0, 0)
-        rl.setSpacing(16)
-
-        self.weather_card = QFrame()
-        self.weather_card.setObjectName("card")
-        wl = QVBoxLayout(self.weather_card)
-        wl.setContentsMargins(22, 16, 22, 16)
-        self.weather_title = QLabel("实时天气")
-        self.weather_title.setFont(self.weather_title_font)
-        self.weather_title.setStyleSheet("color: %s;" % self.theme_palette["accent"])
-        wl.addWidget(self.weather_title)
-        self.weather_label = QLabel("")
-        self.weather_label.setTextFormat(Qt.PlainText)
-        self.weather_label.setFont(self.weather_font)
-        self.weather_label.setWordWrap(True)
-        self.weather_label.setTextInteractionFlags(Qt.TextSelectableByMouse)
-        wl.addWidget(self.weather_label)
-        rl.addWidget(self.weather_card)
-
-        self.subject_card = QFrame()
-        self.subject_card.setObjectName("card")
-        sl = QVBoxLayout(self.subject_card)
-        sl.setContentsMargins(18, 16, 18, 16)
-        self.subject_title = QLabel("考试科目")
-        self.subject_title.setFont(self.subject_title_font)
-        self.subject_title.setStyleSheet("color: %s;" % self.theme_palette["accent"])
-        sl.addWidget(self.subject_title)
-        scroll = QScrollArea()
-        self.subject_scroll = scroll
-        scroll.setWidgetResizable(True)
-        scroll.setFrameShape(QFrame.NoFrame)
-        scroll.setStyleSheet("QScrollArea { background: transparent; }")
-        inner = QWidget()
-        self.subject_list_layout = QVBoxLayout(inner)
-        self.subject_list_layout.setContentsMargins(0, 4, 6, 4)
-        self.subject_list_layout.setSpacing(8)
-        self.subject_list_layout.addStretch(1)
-        scroll.setWidget(inner)
-        sl.addWidget(scroll, 1)
-        rl.addWidget(self.subject_card, 1)
-        content.addWidget(self.right_col, 4)
-
-        root.addLayout(content, 1)
-        return page
+        QShortcut(QKeySequence("Ctrl+F"), self, self.list_page.focus_filter)
+        QShortcut(QKeySequence("Ctrl+Z"), self, self.undo_delete_exam)
 
     # ------------------------------------------------------------------ 屏幕 / 主题
     def _target_screen(self):
@@ -494,6 +195,12 @@ class ExamApp(QMainWindow):
         except Exception:
             self.display_scale = 1.0
 
+    def _refresh_display_style(self):
+        """按当前屏幕倍率重建大屏页字体与样式。"""
+        self._compute_display_scale()
+        self.fonts = build_fonts(self.family, self.scale, self.display_scale)
+        self.display_page.apply_style(self.theme_palette, self.fonts, self.touch_mode)
+
     def apply_ui(self, rebuild_rows=True):
         """设置保存后重新应用主题、字号与模块显隐。"""
         self.ui_conf = self.config.section("ui")
@@ -504,16 +211,16 @@ class ExamApp(QMainWindow):
         self.scale = max(0.7, min(2.0, as_float(self.ui_conf.get("font_scale"), 1.0)))
         self.touch_mode = as_bool(self.ui_conf.get("touch_mode"), True)
         self._compute_display_scale()
+        self.fonts = build_fonts(self.family, self.scale, self.display_scale)
         apply_theme(
             QApplication.instance(), self.theme_palette, self.scale, self.family, touch=self.touch_mode
         )
-        self._setup_fonts()
-        self._apply_fonts()
-        self._restyle_labels()
+        self.list_page.apply_style(self.theme_palette, self.fonts)
+        self.list_page.apply_touch(self.touch_mode)
+        self.display_page.apply_style(self.theme_palette, self.fonts, self.touch_mode)
         self._apply_visibility()
         self._apply_banner()
         self._apply_notice()
-        self._apply_touch_mode()
         self._update_chrome()
         if self._in_display and rebuild_rows:
             self._display_filter_key = None
@@ -522,80 +229,23 @@ class ExamApp(QMainWindow):
             self._update_progress()
         self._update_sync_chip()
         self.refresh_exam_list()
-        for w in (self, self.stack, self.main_page, self.display_page):
+        for w in (self, self.stack, self.list_page, self.display_page):
             w.update()
             w.repaint()
 
-    def _restyle_labels(self):
-        p = self.theme_palette
-        self.title_label.setStyleSheet("color: %s;" % p["accent"])
-        self.tip_label.setStyleSheet("color: %s;" % p["fg_dim"])
-        self.count_label.setStyleSheet("color: %s;" % p["fg_dim"])
-        self.display_title.setStyleSheet("color: %s;" % p["accent"])
-        self.banner_label.setStyleSheet("color: %s;" % p["accent"])
-        self.summary_label.setStyleSheet("color: %s;" % p["hot"])
-        self.clock_label.setStyleSheet("color: %s;" % p["fg"])
-        self.clock_date_label.setStyleSheet("color: %s;" % p["fg_dim"])
-        self.weather_title.setStyleSheet("color: %s;" % p["accent"])
-        self.subject_title.setStyleSheet("color: %s;" % p["accent"])
-        self.notice_label.set_color(p["accent"])
-
     def _apply_visibility(self):
-        show_clock = as_bool(self.ui_conf.get("show_clock"), True)
-        show_date = as_bool(self.ui_conf.get("show_date"), True)
-        show_weather = as_bool(self.ui_conf.get("show_weather"), True)
-        show_subjects = as_bool(self.ui_conf.get("show_subjects"), True)
-        self.clock_label.setVisible(show_clock)
-        self.clock_date_label.setVisible(show_date)
-        self.clock_box.setVisible(show_clock or show_date)
-        self.weather_card.setVisible(show_weather)
-        self.subject_card.setVisible(show_subjects)
-        self.right_col.setVisible(show_weather or show_subjects)
-        self.summary_label.setVisible(True)
-        self.progress_bar.setVisible(
-            as_bool(self.ui_conf.get("progress_bar"), True) and self._in_display
-        )
+        self.display_page.apply_visibility(self.ui_conf, self._in_display)
 
     def _apply_banner(self):
-        banner = (self.ui_conf.get("banner") or "").strip()
-        self.banner_label.setText(banner)
-        self.banner_label.setVisible(bool(banner))
+        self.display_page.set_banner(self.ui_conf.get("banner") or "")
 
     def _apply_notice(self):
-        notice = (self.ui_conf.get("notice") or "").strip()
-        self.notice_label.set_text(notice)
-        self.notice_frame.setVisible(bool(notice))
-
-    def _apply_touch_mode(self):
-        """触屏模式：大行高 + 列表可拖动滚动（QScroller）。"""
-        self.touch_mode = as_bool(self.ui_conf.get("touch_mode"), True)
-        try:
-            vh = self.exam_table.verticalHeader()
-            vh.setMinimumSectionSize(56 if self.touch_mode else 28)
-            vh.setDefaultSectionSize(56 if self.touch_mode else 34)
-            self.subject_list_layout.setSpacing(12 if self.touch_mode else 8)
-            for target in (self.exam_table.viewport(), self.subject_scroll.viewport()):
-                QScroller.ungrabGesture(target)
-                if self.touch_mode:
-                    QScroller.grabGesture(target, QScroller.LeftMouseButtonGesture)
-        except Exception:
-            logging.debug("设置触屏模式失败", exc_info=True)
-        self._apply_exam_row_heights()
-
-    def _apply_exam_row_heights(self):
-        if not self.touch_mode:
-            return
-        for row in range(self.exam_table.rowCount()):
-            if self.exam_table.rowHeight(row) < 56:
-                self.exam_table.setRowHeight(row, 56)
+        self.display_page.set_notice(self.ui_conf.get("notice") or "")
 
     def _update_chrome(self):
-        label = "退出全屏" if self.isFullScreen() else "全屏"
-        for btn in (getattr(self, "main_fullscreen_btn", None), getattr(self, "display_fullscreen_btn", None)):
-            if btn is not None:
-                btn.setText(label)
-        hide = self._in_display and (self.isFullScreen() or self.isMaximized())
-        self.display_header.setVisible(not hide)
+        fullscreen = self.isFullScreen()
+        self.list_page.set_fullscreen_label(fullscreen)
+        self.display_page.set_fullscreen_label(fullscreen)
 
     # ------------------------------------------------------------------ 页面切换
     def go_back(self):
@@ -609,9 +259,9 @@ class ExamApp(QMainWindow):
         self.cancel_clock()
         self.cancel_weather()
         self._in_display = False
-        self.stack.setCurrentWidget(self.main_page)
+        self.stack.setCurrentWidget(self.list_page)
         self._update_chrome()
-        fade_in(self.main_page, duration=220)
+        fade_in(self.list_page, duration=220)
         self.refresh_exam_list()
 
     def show_display(self, exam_id):
@@ -622,32 +272,27 @@ class ExamApp(QMainWindow):
         self.current_exam_id = exam_id
         self.current_uid = exam.get("uid") or ""
         self.all_subjects = self.db.get_subjects(exam_id)
-        title = exam["name"]
-        self._display_title_full = title
-        self.display_title.setText(title)
+        self._refresh_display_style()
+        self.display_page.set_title(exam["name"])
         self._apply_visibility()
         self._apply_banner()
         self._apply_notice()
-        self._compute_display_scale()
-        self._setup_fonts()
-        self._apply_fonts()
         self._display_filter_key = None
         self._refilter_subjects()
         if self.isFullScreen():
             self._apply_target_screen()
         self.stack.setCurrentWidget(self.display_page)
         fade_in(self.display_page, duration=300)
-        QTimer.singleShot(0, self._adjust_clock_font)
-        QTimer.singleShot(0, self._elide_labels)
-        self._last_clock_text = ""
-        self._last_date_text = ""
-        self._last_summary_text = ""
+        QTimer.singleShot(0, self.display_page.adjust_clock_font)
+        QTimer.singleShot(0, self.display_page.elide_labels)
+        self.display_page.reset_text_cache()
         self._update_clock()
         self._update_subject_rows()
         self._update_progress()
         self._refresh_weather()
         self._start_clock()
         self._update_chrome()
+        self._notify("已进入考试大屏：%s（Esc 返回列表，F11 全屏）" % exam["name"], 4000)
 
     def toggle_fullscreen(self):
         if self.isFullScreen():
@@ -657,15 +302,15 @@ class ExamApp(QMainWindow):
             self._apply_target_screen()
             self.showFullScreen()
         self._update_chrome()
-        QTimer.singleShot(0, self._adjust_clock_font)
-        QTimer.singleShot(0, self._elide_labels)
+        QTimer.singleShot(0, self.display_page.adjust_clock_font)
+        QTimer.singleShot(0, self.display_page.elide_labels)
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
         if not self.isFullScreen() and not self.isMaximized() and not self.isMinimized():
             self._normal_size = (self.width(), self.height())
-        QTimer.singleShot(0, self._adjust_clock_font)
-        QTimer.singleShot(0, self._elide_labels)
+        QTimer.singleShot(0, self.display_page.adjust_clock_font)
+        QTimer.singleShot(0, self.display_page.elide_labels)
         self._update_chrome()
 
     # ------------------------------------------------------------------ 时钟 / 摘要
@@ -701,81 +346,22 @@ class ExamApp(QMainWindow):
             return
         now = datetime.now()
         if as_bool(self.ui_conf.get("show_clock"), True):
-            text = format_clock(
-                now,
-                as_bool(self.ui_conf.get("clock_24h"), True),
-                as_bool(self.ui_conf.get("show_seconds"), True),
+            self.display_page.set_clock(
+                format_clock(
+                    now,
+                    as_bool(self.ui_conf.get("clock_24h"), True),
+                    as_bool(self.ui_conf.get("show_seconds"), True),
+                )
             )
-            if text != self._last_clock_text:
-                self._last_clock_text = text
-                self.clock_label.setText(text)
         if as_bool(self.ui_conf.get("show_date"), True):
-            date_text = format_date(now)
-            if date_text != self._last_date_text:
-                self._last_date_text = date_text
-                self.clock_date_label.setText(date_text)
-        summary = self._display_summary(now)
-        if summary != self._last_summary_text:
-            self._last_summary_text = summary
-            self.summary_label.setText(summary)
+            self.display_page.set_date(format_date(now))
+        self.display_page.set_summary(schedule.summary_text(self.all_subjects, now))
 
     def _display_summary(self, now=None):
-        now = now or datetime.now()
-        state = session_state(self.all_subjects, now)
-        current = state.get("current")
-        if current:
-            remain = state.get("remaining") or 0
-            suffix = "即将结束" if remain <= 0 else "剩余 " + format_minutes(remain)
-            return "考试进行中 · 当前科目：%s · %s" % (current["name"], suffix)
-        nxt = state.get("next")
-        if nxt:
-            minutes = state.get("until_next") or 0
-            when = ""
-            occ = next_occurrence(nxt, now)
-            if occ is not None:
-                days = (occ.date() - now.date()).days
-                if days == 0:
-                    when = "今天 "
-                elif days == 1:
-                    when = "明日 "
-                else:
-                    when = occ.strftime("%m-%d ")
-            return "休息时段 · 下一场：%s  %s%s 开始 · 还有 %s" % (
-                nxt["name"],
-                when,
-                nxt["start_time"],
-                format_minutes(minutes),
-            )
-        return "本场考试已全部结束"
+        """兼容旧调用；逻辑在 app.schedule.summary_text。"""
+        return schedule.summary_text(self.all_subjects, now)
 
-    def _adjust_clock_font(self):
-        try:
-            w = self.clock_box.width()
-            h = self.clock_box.height()
-            if w <= 0 or h <= 0:
-                return
-            size = int(min(w / 5.0, h * 0.34))
-            size = max(28, min(size, max(40, int(h * 0.55))))
-            f = self.clock_label.font()
-            f.setPixelSize(size)
-            self.clock_label.setFont(f)
-        except Exception:
-            pass
-
-    def _elide_labels(self):
-        for row in self.subject_rows:
-            for key in ("name", "time", "note"):
-                lbl = row.get(key)
-                if lbl is None:
-                    continue
-                fm = QFontMetrics(lbl.font())
-                lbl.setText(fm.elidedText(row[key + "_text"], Qt.ElideRight, max(lbl.width(), 1)))
-        fm = QFontMetrics(self.display_title.font())
-        self.display_title.setText(
-            fm.elidedText(self._display_title_full, Qt.ElideRight, max(self.display_title.width(), 1))
-        )
-
-    # ------------------------------------------------------------------ 科目列表
+    # ------------------------------------------------------------------ 科目列表 / 进度
     def _refilter_subjects(self):
         now = datetime.now()
         mode = self.ui_conf.get("display_mode", "all")
@@ -784,137 +370,21 @@ class ExamApp(QMainWindow):
             return
         self._display_filter_key = key
         self.subjects = schedule.display_subjects(self.all_subjects, now, mode)
-        self._build_subject_rows()
+        self.display_page.set_subjects(self.subjects, now)
 
     def _refresh_display_filter(self):
         if self._in_display:
             self._refilter_subjects()
 
-    def _build_subject_rows(self):
-        lay = self.subject_list_layout
-        while lay.count():
-            item = lay.takeAt(0)
-            w = item.widget()
-            if w:
-                w.deleteLater()
-            else:
-                del item
-        self.subject_rows = []
-        if not self.subjects:
-            lbl = QLabel("暂无考试科目安排")
-            lbl.setStyleSheet("color: %s; padding: 10px;" % self.theme_palette["fg_dim"])
-            lbl.setAlignment(Qt.AlignCenter)
-            lay.addWidget(lbl)
-            lay.addStretch(1)
-            return
-        for s in self.subjects:
-            row = QFrame()
-            row.setObjectName("subjectRow")
-            box = QVBoxLayout(row)
-            box.setContentsMargins(18, 9, 18, 9)
-            box.setSpacing(2)
-            d = (s.get("subject_date") or "").strip()
-            d_text = "%s  " % d[5:] if d else "每日  "
-            start = s["start_time"]
-            end = s["end_time"]
-            sm = parse_minutes(start)
-            em = parse_minutes(end)
-            end_text = end
-            if sm is not None and em is not None and em < sm:
-                end_text = "次日 " + end
-            room = (s.get("room") or "").strip()
-            time_text = "%s%s - %s" % (d_text, start, end_text)
-            if room:
-                time_text += " · " + room
-            name = QLabel(s["name"])
-            name.setObjectName("subjectName")
-            name.setFont(self.subject_name_font)
-            name.setTextFormat(Qt.PlainText)
-            tm = QLabel(time_text)
-            tm.setObjectName("subjectTime")
-            tm.setFont(self.subject_time_font)
-            tm.setTextFormat(Qt.PlainText)
-            st = QLabel("")
-            st.setObjectName("subjectStatus")
-            st.setFont(self.status_font)
-            st.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
-            bottom = QHBoxLayout()
-            bottom.setContentsMargins(0, 0, 0, 0)
-            bottom.addWidget(tm, 1)
-            bottom.addWidget(st, 0)
-            box.addWidget(name)
-            box.addLayout(bottom)
-            note = None
-            note_text = (s.get("note") or "").strip()
-            if note_text:
-                note = QLabel(note_text)
-                note.setObjectName("subjectTime")
-                note.setFont(self.subject_note_font)
-                note.setTextFormat(Qt.PlainText)
-                box.addWidget(note)
-            lay.addWidget(row)
-            self.subject_rows.append(
-                {
-                    "frame": row,
-                    "name": name,
-                    "time": tm,
-                    "status": st,
-                    "note": note,
-                    "name_text": s["name"],
-                    "time_text": time_text,
-                    "note_text": note_text,
-                }
-            )
-        for i, row in enumerate(self.subject_rows):
-            fade_in(row["frame"], duration=200, delay=20 * i, start=0.0)
-        lay.addStretch(1)  # 卡片贴顶排列，多余空间留在底部
-        QTimer.singleShot(0, self._elide_labels)
-
     def _update_subject_rows(self):
-        if not self._in_display:
-            return
-        now = datetime.now()
-        for s, w in zip(self.subjects, self.subject_rows):
-            st = subject_status(s, now)
-            if st == w.get("last_state"):
-                continue
-            prev = w.get("last_state")
-            w["last_state"] = st
-            if st == "进行中":
-                running, finished = True, False
-                status_text = "● 考试中"
-            else:
-                running, finished = False, st == "已结束"
-                status_text = "已结束" if finished else ("未开始" if st == "未开始" else "未知")
-            for key, prop in (("frame", "running"), ("name", "running"), ("time", "running"), ("status", "running")):
-                w[key].setProperty(prop, running)
-            for key, prop in (("name", "finished"), ("status", "finished")):
-                w[key].setProperty(prop, finished)
-            w["status"].setText(status_text)
-            for wgt in (w["frame"], w["name"], w["time"], w["status"]):
-                polish(wgt)
-            if st == "进行中" and prev is not None and prev != "进行中":
-                pulse(w["frame"], times=2)
+        if self._in_display:
+            self.display_page.update_statuses(datetime.now())
 
     def _update_progress(self):
-        show = as_bool(self.ui_conf.get("progress_bar"), True) and self._in_display
-        state = session_state(self.all_subjects, datetime.now()) if show else {}
-        current = state.get("current")
-        if not show or not current:
-            self.progress_bar.setVisible(False)
+        if not self._in_display or not as_bool(self.ui_conf.get("progress_bar"), True):
+            self.display_page.set_progress(None)
             return
-        start_dt, end_dt = subject_window(current)
-        if start_dt is None or end_dt is None:
-            self.progress_bar.setVisible(False)
-            return
-        now = datetime.now()
-        total = max((end_dt - start_dt).total_seconds(), 1)
-        elapsed = max((now - start_dt).total_seconds(), 0)
-        percent = int(min(max(elapsed / total * 100, 0), 100))
-        remain = state.get("remaining") or 0
-        self.progress_bar.setValue(percent)
-        self.progress_bar.setFormat("剩余 %s" % format_minutes(remain))
-        self.progress_bar.setVisible(True)
+        self.display_page.set_progress(schedule.progress_view(self.all_subjects, datetime.now()))
 
     # ------------------------------------------------------------------ 天气
     def _refresh_weather(self):
@@ -925,7 +395,7 @@ class ExamApp(QMainWindow):
         self._weather_busy = True
         self._weather_fetch_loc = self.config.get("weather_location")
         if not self._weather_ok:
-            self.weather_label.setText("正在获取天气信息...")
+            self.display_page.show_weather_loading()
         threading.Thread(target=self._weather_worker, daemon=True).start()
 
     def _weather_worker(self):
@@ -962,31 +432,12 @@ class ExamApp(QMainWindow):
             logging.info("天气获取失败：%s", data.get("error"))
             cached = data.get("cached") or {}
             if cached:
-                self._render_weather(cached, cached=True)
+                self.display_page.render_weather(cached, cached=True)
             else:
-                self.weather_label.setText("天气暂不可用")
-                self.weather_label.setStyleSheet("color: %s;" % self.theme_palette["fg_dim"])
+                self.display_page.show_weather_unavailable()
             return
         self._weather_ok = True
-        self._last_weather_at = datetime.now()
-        self._render_weather(data, cached=False)
-
-    def _render_weather(self, data, cached=False):
-        self.weather_label.setStyleSheet("")
-        lines = [
-            "%s  %s" % (data.get("location", ""), data.get("text", "")),
-            "%s ℃" % data.get("temp", "-"),
-            "风：%s %s级    湿度：%s%%" % (data.get("wind_dir", "-"), data.get("wind_scale", "-"), data.get("humidity", "-")),
-        ]
-        if data.get("aqi_category"):
-            lines.append("AQI：%s（%s）" % (data.get("aqi", "-"), data["aqi_category"]))
-        elif data.get("aqi"):
-            lines.append("AQI：%s" % data.get("aqi"))
-        stamp = str(data.get("cached_at") or data.get("update") or "")[:16].replace("T", " ")
-        if stamp:
-            lines.append("更新：%s%s" % (stamp, "（缓存）" if cached else ""))
-        self.weather_label.setText("\n".join(lines))
-        fade_in(self.weather_label, duration=240, start=0.3)
+        self.display_page.render_weather(data, cached=False)
 
     def _schedule_weather(self, errored=False):
         self.weather_job_timer.setInterval((WEATHER_RETRY_SEC if errored else WEATHER_REFRESH_SEC) * 1000)
@@ -1008,13 +459,23 @@ class ExamApp(QMainWindow):
         if best:
             self.show_display(best["id"])
 
+    # ------------------------------------------------------------------ 提示
+    def _notify(self, text, ms=5000):
+        try:
+            self.statusBar().showMessage(text, ms)
+        except Exception:
+            pass
+
     # ------------------------------------------------------------------ 考试列表
-    def refresh_exam_list(self):
-        keyword = self.filter_edit.text().strip().lower()
+    def refresh_exam_list(self, select_id=None):
+        if select_id is None:
+            select_id = self.list_page.selected_exam_id()
+        keyword = self.list_page.keyword().strip().lower()
         now = datetime.now()
+        all_exams = self.db.get_exams()
         all_subjects = self.db.get_all_subjects()
         rows = []
-        for ex in self.db.get_exams():
+        for ex in all_exams:
             subs = all_subjects.get(ex["id"], [])
             if keyword:
                 haystack = ex["name"].lower() + " " + " ".join(
@@ -1023,59 +484,32 @@ class ExamApp(QMainWindow):
                 if keyword not in haystack:
                     continue
             status = exam_today_status(subs, now) if subs else "未安排"
-            rows.append((ex, subs, status))
-
-        selected_id = self._selected_exam_id()
-        self.exam_table.setRowCount(0)
-        for ex, subs, status in rows:
-            r = self.exam_table.rowCount()
-            self.exam_table.insertRow(r)
-            items = [
-                QTableWidgetItem(ex["name"]),
-                QTableWidgetItem(exam_date_range(subs)),
-                QTableWidgetItem(str(ex["subj_count"])),
-                QTableWidgetItem(status),
-            ]
-            items[0].setData(Qt.UserRole, ex["id"])
-            for c, it in enumerate(items):
-                it.setTextAlignment(Qt.AlignCenter if c else (Qt.AlignLeft | Qt.AlignVCenter))
-                if status == "考试进行中":
-                    it.setForeground(QColor(self.theme_palette["hot"]))
-                self.exam_table.setItem(r, c, it)
-            if ex["id"] == selected_id:
-                self.exam_table.selectRow(r)
-        self.exam_table.resizeRowsToContents()
-        self._apply_exam_row_heights()
-        self.count_label.setText("共 %d 场考试" % len(rows))
-
-    def _on_exam_double_clicked(self, row, _column):
-        self._enter_row(row)
-
-    def _on_exam_enter(self, row):
-        self._enter_row(row)
+            rows.append(
+                {
+                    "id": ex["id"],
+                    "name": ex["name"],
+                    "date_range": exam_date_range(subs),
+                    "count": ex["subj_count"],
+                    "status": status,
+                }
+            )
+        self.list_page.populate(rows, len(all_exams), select_id)
 
     def _enter_row(self, row):
-        if row < 0 or row >= self.exam_table.rowCount():
-            return
-        self.exam_table.selectRow(row)
-        self.enter_display()
+        exam_id = self.list_page.exam_id_at(row)
+        if exam_id is not None:
+            self.show_display(exam_id)
 
     def _selected_exam_id(self):
-        r = self.exam_table.currentRow()
-        if r < 0:
-            return None
-        it = self.exam_table.item(r, 0)
-        try:
-            return int(it.data(Qt.UserRole)) if it else None
-        except (TypeError, ValueError):
-            return None
+        return self.list_page.selected_exam_id()
 
     def new_exam(self):
         from .dialogs import ExamDialog
 
         dlg = ExamDialog(self, self.config, self.db)
         if dlg.exec() == ExamDialog.Accepted:
-            self.refresh_exam_list()
+            self.refresh_exam_list(select_id=getattr(dlg, "saved_exam_id", None))
+            self._notify("已新建考试：%s" % dlg.name_edit.text().strip())
 
     def edit_exam(self):
         from .dialogs import ExamDialog
@@ -1086,7 +520,8 @@ class ExamApp(QMainWindow):
             return
         dlg = ExamDialog(self, self.config, self.db, exam=self.db.get_exam(exam_id))
         if dlg.exec() == ExamDialog.Accepted:
-            self.refresh_exam_list()
+            self.refresh_exam_list(select_id=getattr(dlg, "saved_exam_id", None) or exam_id)
+            self._notify("已保存修改：%s" % dlg.name_edit.text().strip())
 
     def duplicate_exam(self):
         exam_id = self._selected_exam_id()
@@ -1103,7 +538,7 @@ class ExamApp(QMainWindow):
         while name in existing:
             name = "%s %d" % (base, i)
             i += 1
-        self.db.add_exam(
+        new_id = self.db.add_exam(
             name,
             [
                 {
@@ -1117,8 +552,8 @@ class ExamApp(QMainWindow):
                 for s in subjects
             ],
         )
-        self.refresh_exam_list()
-        QMessageBox.information(self, "已复制", "已创建「%s」，可直接修改。" % name)
+        self.refresh_exam_list(select_id=new_id)
+        self._notify("已复制为「%s」，可直接修改" % name)
 
     def delete_exam(self):
         exam_id = self._selected_exam_id()
@@ -1128,13 +563,54 @@ class ExamApp(QMainWindow):
         exam = self.db.get_exam(exam_id)
         if not exam:
             return
-        if QMessageBox.question(
-            self, "确认删除", "确定删除考试“%s”吗？" % exam["name"],
-            QMessageBox.Yes | QMessageBox.No, QMessageBox.No,
-        ) != QMessageBox.Yes:
+        subjects = self.db.get_subjects(exam_id)
+        if (
+            QMessageBox.question(
+                self,
+                "确认删除",
+                "确定删除考试“%s”吗？\n\n删除后可以在主界面按 Ctrl+Z 撤销。"
+                % exam["name"],
+                QMessageBox.Yes | QMessageBox.No,
+                QMessageBox.No,
+            )
+            != QMessageBox.Yes
+        ):
             return
+        old_row = self.list_page.exam_table.currentRow()
+        self._last_deleted = {"exam": dict(exam), "subjects": [dict(s) for s in subjects], "row": old_row}
         self.db.delete_exam(exam_id)
         self.refresh_exam_list()
+        self.list_page.select_after_delete(old_row)
+        self._notify("已删除「%s」 · 按 Ctrl+Z 可撤销" % exam["name"], 8000)
+
+    def undo_delete_exam(self):
+        if not self._last_deleted:
+            self._notify("没有可撤销的删除操作", 2500)
+            return
+        record = self._last_deleted
+        exam = record["exam"]
+        subjects = [
+            {
+                "name": s["name"],
+                "room": s.get("room") or "",
+                "start": s["start_time"],
+                "end": s["end_time"],
+                "date": s["subject_date"] or "",
+                "note": s.get("note") or "",
+            }
+            for s in record["subjects"]
+        ]
+        try:
+            new_id = self.db.add_exam(exam["name"], subjects, uid=exam.get("uid") or None)
+        except sqlite3.IntegrityError:
+            QMessageBox.warning(self, "无法撤销", "已经存在同名考试「%s」，请先重命名后再试。" % exam["name"])
+            return
+        except Exception as e:
+            QMessageBox.critical(self, "撤销失败", "恢复考试失败：%s" % e)
+            return
+        self._last_deleted = None
+        self.refresh_exam_list(select_id=new_id)
+        self._notify("已恢复「%s」" % exam["name"])
 
     def enter_display(self):
         exam_id = self._selected_exam_id()
@@ -1150,6 +626,7 @@ class ExamApp(QMainWindow):
         if dlg.exec() == SettingsDialog.Accepted:
             self.apply_ui()
             self.reconfigure_control()
+            self._notify("设置已保存并生效")
 
     def open_clients(self):
         from .clients import ClientsDialog
@@ -1190,7 +667,7 @@ class ExamApp(QMainWindow):
         if mode == "client":
             self._sync_failures = 0
             self.sync_job_timer.start(max(10, as_int(self.control_conf.get("interval"), 60)) * 1000)
-            QTimer.singleShot(800, self.sync_now)  # 切换为显示端后先同步一次
+            QTimer.singleShot(800, self.sync_now)
         self._update_sync_chip()
 
     def _client_info(self):
@@ -1217,6 +694,8 @@ class ExamApp(QMainWindow):
                 QMessageBox.information(self, "提示", "请先在设置中把本机设为“显示端（从控制端同步）”")
             return
         if self._sync_busy:
+            if manual:
+                self._notify("正在同步中，请稍候…", 2000)
             return
         url = (self.control_conf.get("client_url") or "").strip()
         if not url:
@@ -1224,6 +703,8 @@ class ExamApp(QMainWindow):
                 QMessageBox.information(self, "提示", "请先填写控制端地址，如 192.168.1.10:8765")
             return
         self._sync_busy = True
+        if manual:
+            self._notify("正在同步…", 2000)
         info = self._client_info()
         threading.Thread(
             target=self._sync_worker,
@@ -1352,22 +833,21 @@ class ExamApp(QMainWindow):
             logging.exception("重启自身失败")
         self.close()
 
+    def _chips(self):
+        return (self.list_page.sync_chip, self.display_page.display_sync_chip)
+
     def _set_chip(self, title, detail=""):
         text = "集控 · %s" % title
         if detail:
             text += " " + str(detail)[:24]
-        for chip in (getattr(self, "sync_chip", None), getattr(self, "display_sync_chip", None)):
-            if chip is None:
-                continue
+        for chip in self._chips():
             chip.setText(text)
             chip.setToolTip(str(detail))
             chip.setVisible(True)
 
     def _update_sync_chip(self):
         mode = self.control_conf.get("mode", "standalone")
-        for chip in (getattr(self, "sync_chip", None), getattr(self, "display_sync_chip", None)):
-            if chip is None:
-                continue
+        for chip in self._chips():
             if mode == "client":
                 last = self.control_conf.get("last_sync") or ""
                 if self._last_sync_error:
@@ -1379,7 +859,10 @@ class ExamApp(QMainWindow):
                 chip.setVisible(True)
             elif mode == "server":
                 if self.control_server.running:
-                    chip.setText("集控 · 控制端 %s" % (self.control_server.port or self.control_conf.get("server_port")))
+                    chip.setText(
+                        "集控 · 控制端 %s"
+                        % (self.control_server.port or self.control_conf.get("server_port"))
+                    )
                     chip.setToolTip("在线大屏：%d" % len(self.control_server.clients_snapshot()))
                 else:
                     chip.setText("集控 · 控制端启动失败")
@@ -1387,12 +870,9 @@ class ExamApp(QMainWindow):
                 chip.setVisible(True)
             else:
                 chip.setVisible(False)
-        if getattr(self, "sync_btn", None) is not None:
-            self.sync_btn.setVisible(mode == "client")
-        if getattr(self, "clients_btn", None) is not None:
-            self.clients_btn.setVisible(mode == "server")
+        self.list_page.set_mode_controls(mode == "client", mode == "server")
 
-    # ------------------------------------------------------------------ 其他
+    # ------------------------------------------------------------------ 关闭
     def closeEvent(self, event):
         self._closing = True
         self.cancel_clock()

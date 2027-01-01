@@ -8,6 +8,7 @@ import shutil
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -15,10 +16,11 @@ PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if PROJECT_ROOT not in sys.path:
     sys.path.insert(0, PROJECT_ROOT)
 
-from PySide6.QtWidgets import QApplication, QDialog  # noqa: E402
+from PySide6.QtWidgets import QApplication, QDialog, QMessageBox  # noqa: E402
 
 import ui.dialogs as dialogs  # noqa: E402
 import ui.mainwindow as mainwindow  # noqa: E402
+import ui.settings_dialog as settings_dialog  # noqa: E402
 from app import control  # noqa: E402
 from app.config import Config  # noqa: E402
 from app.db import Database  # noqa: E402
@@ -31,6 +33,9 @@ _BOX_CALLS = []
 
 class _FakeBox:
     """测试里避免真实模态框阻塞。"""
+
+    Yes = QMessageBox.Yes
+    No = QMessageBox.No
 
     @staticmethod
     def warning(*args, **kwargs):
@@ -49,7 +54,8 @@ class _FakeBox:
 
     @staticmethod
     def question(*args, **kwargs):
-        return 0
+        _BOX_CALLS.append(("question", args[2] if len(args) > 2 else ""))
+        return QMessageBox.Yes
 
 
 def setUpModule():
@@ -57,7 +63,9 @@ def setUpModule():
     _APP = QApplication.instance() or QApplication([])
     dialogs.QMessageBox = _FakeBox
     mainwindow.QMessageBox = _FakeBox
+    settings_dialog.QMessageBox = _FakeBox
     dialogs.set_autostart = lambda enabled: (True, "")
+    settings_dialog.set_autostart = lambda enabled: (True, "")
 
 
 class GuiCase(unittest.TestCase):
@@ -163,17 +171,17 @@ class MainWindowTest(GuiCase):
         win.show_display(exam_id)
         _APP.processEvents()
         self.assertEqual([s["name"] for s in win.subjects], ["数学", "语文"])
-        self.assertEqual(len(win.subject_rows), 2)
-        self.assertTrue(win.clock_label.isVisible())
+        self.assertEqual(len(win.display_page.subject_rows), 2)
+        self.assertTrue(win.display_page.clock_label.isVisible())
 
         self.cfg.set_section(
             "ui", {"show_clock": False, "show_date": False, "show_weather": False,
                    "show_subjects": True}
         )
         win.apply_ui()
-        self.assertTrue(win.clock_box.isHidden())
-        self.assertTrue(win.weather_card.isHidden())
-        self.assertFalse(win.subject_card.isHidden())
+        self.assertTrue(win.display_page.clock_box.isHidden())
+        self.assertTrue(win.display_page.weather_card.isHidden())
+        self.assertFalse(win.display_page.subject_card.isHidden())
         win.close()
 
     def test_display_title_centered_on_screen(self):
@@ -189,14 +197,14 @@ class MainWindowTest(GuiCase):
         _APP.processEvents()
 
         def offset():
-            pos = win.display_title.mapTo(win, QPoint(0, 0))
-            center = pos.x() + win.display_title.width() / 2.0
+            pos = win.display_page.display_title.mapTo(win, QPoint(0, 0))
+            center = pos.x() + win.display_page.display_title.width() / 2.0
             return abs(center - win.width() / 2.0)
 
         self.assertLessEqual(offset(), 2.0)
         win._set_chip("测试", "12:00")   # 显示集控角标后仍然居中
         _APP.processEvents()
-        self.assertTrue(win.display_sync_chip.isVisible())
+        self.assertTrue(win.display_page.display_sync_chip.isVisible())
         self.assertLessEqual(offset(), 2.0)
         win.close()
 
@@ -206,8 +214,8 @@ class MainWindowTest(GuiCase):
         win = ExamApp(self.cfg, self.db)
         win.show()
         _APP.processEvents()
-        self.assertEqual(win.exam_table.columnCount(), 4)
-        win.exam_table.cellDoubleClicked.emit(0, 0)
+        self.assertEqual(win.list_page.exam_table.columnCount(), 4)
+        win.list_page.exam_table.cellDoubleClicked.emit(0, 0)
         _APP.processEvents()
         self.assertTrue(win._in_display)
         self.assertIs(win.stack.currentWidget(), win.display_page)
@@ -218,7 +226,7 @@ class MainWindowTest(GuiCase):
         win = ExamApp(self.cfg, self.db)
         win.show()
         _APP.processEvents()
-        win.exam_table.enterPressed.emit(0)
+        win.list_page.exam_table.enterPressed.emit(0)
         _APP.processEvents()
         self.assertTrue(win._in_display)
         win.close()
@@ -303,7 +311,7 @@ class MainWindowTest(GuiCase):
         _APP.processEvents()
         names = [e["name"] for e in self.db.get_exams()]
         self.assertEqual(names, ["统一下发"])
-        self.assertEqual(win.sync_chip.text().startswith("集控"), True)
+        self.assertEqual(win.list_page.sync_chip.text().startswith("集控"), True)
         win.close()
         server.stop()
         host_db.close()
@@ -381,7 +389,7 @@ class DisplayV5Test(GuiCase):
         _APP.processEvents()
         win.go_back()
         _APP.processEvents()
-        self.assertGreaterEqual(win.exam_table.rowHeight(0), 56)
+        self.assertGreaterEqual(win.list_page.exam_table.rowHeight(0), 56)
         self.cfg.set_section("ui", {"touch_mode": False})
         win.apply_ui()
         _APP.processEvents()
@@ -399,9 +407,9 @@ class DisplayV5Test(GuiCase):
         _APP.processEvents()
         win.show_display(exam_id)
         _APP.processEvents()
-        self.assertGreaterEqual(win.subject_rows[0]["name"].font().pointSize(), 28)
-        self.assertTrue(win.notice_frame.isVisible())
-        self.assertIn("暴雨", win.notice_label.text())
+        self.assertGreaterEqual(win.display_page.subject_rows[0]["name"].font().pointSize(), 28)
+        self.assertTrue(win.display_page.notice_frame.isVisible())
+        self.assertIn("暴雨", win.display_page.notice_label.text())
         win.close()
 
     def test_duplicate_name_friendly(self):
@@ -475,8 +483,8 @@ class DisplayV5Test(GuiCase):
         win.show_display(exam_id)
         _APP.processEvents()
         win._apply_weather({"error": "未配置和风天气 API Key（请在设置中填写）"})
-        self.assertNotIn("API Key", win.weather_label.text())
-        self.assertIn("天气暂不可用", win.weather_label.text())
+        self.assertNotIn("API Key", win.display_page.weather_label.text())
+        self.assertIn("天气暂不可用", win.display_page.weather_label.text())
         cached = {
             "location": "北京",
             "text": "晴",
@@ -489,9 +497,9 @@ class DisplayV5Test(GuiCase):
             "cached_at": "2026-12-05T10:00",
         }
         win._apply_weather({"error": "network down", "cached": cached})
-        self.assertIn("10", win.weather_label.text())
-        self.assertIn("缓存", win.weather_label.text())
-        self.assertNotIn("network down", win.weather_label.text())
+        self.assertIn("10", win.display_page.weather_label.text())
+        self.assertIn("缓存", win.display_page.weather_label.text())
+        self.assertNotIn("network down", win.display_page.weather_label.text())
         win.close()
 
     def test_progress_bar_for_running_session(self):
@@ -510,10 +518,125 @@ class DisplayV5Test(GuiCase):
         win.show_display(exam_id)
         _APP.processEvents()
         win._update_progress()
-        self.assertTrue(win.progress_bar.isVisible())
-        self.assertGreater(win.progress_bar.value(), 10)
-        self.assertLess(win.progress_bar.value(), 90)
+        self.assertTrue(win.display_page.progress_bar.isVisible())
+        self.assertGreater(win.display_page.progress_bar.value(), 10)
+        self.assertLess(win.display_page.progress_bar.value(), 90)
         win.close()
+
+
+class UxV6Test(GuiCase):
+    def test_empty_state_then_populated(self):
+        win = ExamApp(self.cfg, self.db)
+        win.show()
+        _APP.processEvents()
+        page = win.list_page
+        self.assertIs(page.table_stack.currentWidget(), page.empty_page)
+        self.assertIn("还没有考试安排", page.empty_title.text())
+        self.assertTrue(page.empty_new_btn.isVisible())
+
+        exam_id = self.make_exam()
+        win.refresh_exam_list()
+        _APP.processEvents()
+        self.assertIs(page.table_stack.currentWidget(), page.exam_table)
+        self.assertEqual(page.selected_exam_id(), exam_id)
+        win.close()
+
+    def test_filter_no_match_has_clear_feedback(self):
+        self.make_exam()
+        win = ExamApp(self.cfg, self.db)
+        win.show()
+        _APP.processEvents()
+        page = win.list_page
+        page.filter_edit.setText("不存在的考试")
+        _APP.processEvents()
+        self.assertIs(page.table_stack.currentWidget(), page.empty_page)
+        self.assertIn("没有找到匹配的考试", page.empty_title.text())
+        self.assertFalse(page.empty_new_btn.isVisible())
+        self.assertEqual(page.count_label.text(), "筛选出 0 / 共 1 场")
+        page.filter_edit.setText("")
+        _APP.processEvents()
+        self.assertIs(page.table_stack.currentWidget(), page.exam_table)
+        self.assertEqual(page.count_label.text(), "共 1 场考试")
+        win.close()
+
+    def test_display_header_visible_in_fullscreen(self):
+        exam_id = self.make_exam()
+        win = ExamApp(self.cfg, self.db)
+        win.show()
+        _APP.processEvents()
+        win.showFullScreen()
+        _APP.processEvents()
+        win.show_display(exam_id)
+        _APP.processEvents()
+        self.assertTrue(win.display_page.display_header.isVisible())
+        self.assertTrue(win.display_page.display_fullscreen_btn.isVisible())
+        with mock.patch.object(win, "isFullScreen", return_value=True):
+            win._update_chrome()
+        self.assertEqual(win.display_page.display_fullscreen_btn.text(), "退出全屏")
+        win.close()
+
+    def test_duplicate_selects_copy_and_delete_undo(self):
+        self.make_exam()
+        win = ExamApp(self.cfg, self.db)
+        win.show()
+        _APP.processEvents()
+        win.refresh_exam_list()
+        win.duplicate_exam()
+        _APP.processEvents()
+        self.assertEqual(len(self.db.get_exams()), 2)
+        selected = win.list_page.selected_exam_id()
+        self.assertIsNotNone(selected)
+        self.assertTrue(self.db.get_exam(selected)["name"].endswith("副本"))
+        self.assertIn("已复制", win.statusBar().currentMessage())
+
+        win.delete_exam()
+        _APP.processEvents()
+        self.assertEqual(len(self.db.get_exams()), 1)
+        self.assertIn("已删除", win.statusBar().currentMessage())
+        win.undo_delete_exam()
+        _APP.processEvents()
+        self.assertEqual(len(self.db.get_exams()), 2)
+        self.assertTrue(self.db.get_exam(win.list_page.selected_exam_id())["name"].endswith("副本"))
+        self.assertIn("已恢复", win.statusBar().currentMessage())
+        win.close()
+
+    def test_exam_dialog_unsaved_changes_prompt(self):
+        dlg = dialogs.ExamDialog(None, self.cfg, self.db)
+        dlg.show()
+        _APP.processEvents()
+        dlg._add_row("", "数学", "09:00", "10:00")
+        with mock.patch.object(dialogs.QMessageBox, "question", return_value=QMessageBox.No) as ask:
+            dlg.reject()
+        self.assertTrue(dlg.isVisible())
+        ask.assert_called_once()
+        with mock.patch.object(dialogs.QMessageBox, "question", return_value=QMessageBox.Yes) as ask:
+            dlg.reject()
+        self.assertFalse(dlg.isVisible())
+        ask.assert_called_once()
+
+    def test_exam_dialog_sets_saved_exam_id(self):
+        dlg = dialogs.ExamDialog(None, self.cfg, self.db)
+        dlg.name_edit.setText("新考试")
+        dlg._add_row("", "语文", "09:00", "10:00")
+        dlg.on_ok()
+        self.assertEqual(dlg.result(), QDialog.Accepted)
+        self.assertEqual(dlg.saved_exam_id, self.db.get_exams()[-1]["id"])
+
+    def test_settings_validation_helps_before_saving(self):
+        dlg = dialogs.SettingsDialog(None, self.cfg, None)
+        dlg.mode_combo.setCurrentIndex(dlg.mode_combo.findData("client"))
+        dlg.url_edit.setText("")
+        dlg.on_save()
+        self.assertNotEqual(dlg.result(), QDialog.Accepted)
+        self.assertEqual(dlg.tabs.currentIndex(), 3)
+        self.assertTrue(any("控制端地址" in str(text) for _kind, text in _BOX_CALLS))
+
+        dlg.mode_combo.setCurrentIndex(dlg.mode_combo.findData("server"))
+        dlg.share_weather_chk.setChecked(True)
+        dlg.token_edit.setText("")
+        dlg.on_save()
+        self.assertNotEqual(dlg.result(), QDialog.Accepted)
+        self.assertTrue(any("集控令牌" in str(text) for _kind, text in _BOX_CALLS))
 
 
 if __name__ == "__main__":

@@ -1,6 +1,7 @@
 """界面通用工具：字体选择、按钮工厂、淡入/闪烁动画、滚动公告、主题应用。"""
 
 import os
+from types import SimpleNamespace
 
 from PySide6.QtCore import QAbstractAnimation, QEasingCurve, QPropertyAnimation, Qt, QTimer
 from PySide6.QtGui import QColor, QFont, QFontDatabase, QFontMetrics, QIcon, QPainter
@@ -30,6 +31,36 @@ def apply_theme(app, palette, scale=1.0, family=None, touch=False):
     app.setStyleSheet(build_stylesheet(palette, scale=scale, family=family, touch=touch))
     app.setFont(QFont(family, max(8, int(round(10 * scale)))))
     return family
+
+
+def build_fonts(family, scale=1.0, display_scale=1.0):
+    """按基础缩放与大屏屏幕倍率生成一套字体，列表页与大屏页共用。"""
+
+    def f(pt, bold=False):
+        fnt = QFont(family)
+        fnt.setPointSize(max(6, int(round(pt * scale))))
+        fnt.setBold(bold)
+        return fnt
+
+    ds = max(0.6, display_scale)
+    return SimpleNamespace(
+        title=f(20, True),
+        body=f(12),
+        body_bold=f(13, True),
+        small=f(10),
+        display_title=f(20 * ds, True),
+        banner=f(13 * ds, True),
+        summary=f(14 * ds, True),
+        weather=f(14 * ds),
+        weather_title=f(11 * ds, True),
+        subject_title=f(11 * ds, True),
+        subject_name=f(15 * ds, True),
+        subject_time=f(11 * ds),
+        subject_note=f(10 * ds),
+        status=f(11 * ds),
+        clock_date=f(14 * ds),
+        notice=f(12 * ds),
+    )
 
 
 def polish(widget):
@@ -213,4 +244,3 @@ class MarqueeLabel(QWidget):
         else:
             x = (self.width() - self._text_width()) // 2
         painter.drawText(x, y, self._text)
-

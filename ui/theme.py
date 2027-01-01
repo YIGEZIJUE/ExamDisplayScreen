@@ -118,6 +118,11 @@ def build_stylesheet(p, scale=1.0, family="Microsoft YaHei UI", touch=False):
 QMainWindow, QDialog {{ background-color: {bg}; }}
 QStackedWidget#pageStack {{ background-color: {bg}; }}
 QWidget {{ color: {fg}; background: transparent; }}
+QStatusBar {{ background: transparent; color: {fg_dim}; font-size: {fs(10)}pt; }}
+QStatusBar::item {{ border: none; }}
+QMenu {{ background-color: {bg_card}; color: {fg}; border: 1px solid {border}; padding: 6px; }}
+QMenu::item {{ padding: 6px 24px; border-radius: 6px; }}
+QMenu::item:selected {{ background-color: {hover}; }}
 QFrame#card {{ background-color: {bg_card}; border: none; border-radius: 16px; }}
 QFrame#subjectRow {{ background-color: {bg_card}; border: 1px solid transparent; border-radius: 12px; }}
 QFrame#subjectRow[running="true"] {{ background-color: {hot_bg}; border: 1px solid {hot}; }}
@@ -239,6 +244,6 @@ QSlider::groove:horizontal {{ height: 10px; border-radius: 5px; }}
 QSlider::handle:horizontal {{ width: 30px; margin: -10px 0; border-radius: 15px; }}
 QTabBar::tab {{ padding: 12px 22px; font-size: {fs(12)}pt; }}
 QMessageBox QPushButton {{ min-height: 40px; }}
+QMenu::item {{ padding: 10px 28px; }}
 """
     return qss
-

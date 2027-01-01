@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/YIGEZIJUE/ExamDisplayScreen/actions/workflows/ci.yml/badge.svg)](https://github.com/YIGEZIJUE/ExamDisplayScreen/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/version-v5.4.0-blue.svg)](https://github.com/YIGEZIJUE/ExamDisplayScreen/releases/latest)
+[![Version](https://img.shields.io/badge/version-v6.0.0-blue.svg)](https://github.com/YIGEZIJUE/ExamDisplayScreen/releases/latest)
 
 面向考场 / 教务场景的 Windows 大屏展示程序：录入考试安排，大屏自动显示数字时钟、实时天气和考试科目。
 进行中的科目自动高亮，并展示剩余时间、下一场倒计时和进度条。支持**局域网集控**、**在线大屏看板**与**触屏操作**。
@@ -17,7 +17,7 @@
 
 ## 快速开始
 
-1. 到 [Releases](https://github.com/YIGEZIJUE/ExamDisplayScreen/releases/latest) 下载 `ExamDisplayScreen_v5.exe`
+1. 到 [Releases](https://github.com/YIGEZIJUE/ExamDisplayScreen/releases/latest) 下载 `ExamDisplayScreen_v6.exe`
    （Windows 10 / 11 64 位，约 36 MB，免安装）。
 2. 双击运行。程序会自动通过 UAC 请求管理员权限；点“否”也能以标准权限继续。
 3. 点「新建考试」录入安排；也可以把 Excel / 微信里的多行内容直接粘到「批量粘贴」。
@@ -46,7 +46,7 @@
   考试列表与科目列表可按住拖动滚动。桌面鼠标操作不受影响，可在 设置 → 大屏外观 关闭。
 - 列表页右上角：「设置」「全屏 / 退出全屏」「退出」；集控模式下额外显示「在线大屏」或「同步」。
 - 大屏页顶部：「← 返回考试列表」「全屏 / 退出全屏」「退出」与集控状态角标。
-  全屏时按钮文字自动切换为「退出全屏」；大屏全屏时自动隐藏顶部栏。
+  全屏时按钮文字自动切换为「退出全屏」；**全屏时顶部栏仍然显示**，触屏也能直接返回、切换全屏或退出。
 - 主题：深色 / 浅色 / 护眼，主色可选或自定义 `#RRGGBB`。
 - 字号缩放 70%–170%（列表页），大屏额外叠加屏幕倍率。
 - 模块显隐：时钟、日期、天气、科目列表可分别关闭；可设置大屏顶部标题与滚动公告。
@@ -60,6 +60,8 @@
 - 时间兼容 `08:30`、`8:30`、`8点30分`、`下午2:30`、全角 `０８：３０`；日期兼容 `2026-06-07`、`2026年6月7日` 等。
 - 支持复制选中行（`Ctrl+D`）、多选删除（`Del`），实时统计科目数、总时长与跨天科目数。
 - 列表支持按考试名称 / 科目 / 考场筛选，双击直接进入大屏；重名考试会友好提示。
+- **更顺手的列表操作**：空白时显示引导页；右键有「进入大屏 / 修改 / 复制 / 删除」菜单；新建、修改、复制后自动选中对应考试。
+- **误操作保护**：关闭有未保存修改的考试编辑会先确认；删除考试后可按 `Ctrl+Z` 撤销；筛选结果、总数和当前模式一目了然。
 
 ### 集控（局域网统一下发）
 - 三种运行模式：独立运行 / **控制端**（本机提供 HTTP 服务）/ **显示端**（定时拉取并应用）。
@@ -150,17 +152,20 @@ python -m unittest discover -s tests -v
 ruff check .                         # 需要：pip install -r requirements-dev.txt
 ```
 
+共 92 项用例：`test_core`（时间、数据、配置、集控）、`test_gui`（离屏界面与操作流程）、
+`test_v5`（集控/触屏/提权等）、`test_v6`（大屏摘要、进度与科目文案的纯逻辑）。
+
 打包（需先 `pip install -r requirements-dev.txt` 安装 PyInstaller）：
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\build.ps1
 # 指定名称 / 输出目录 / 文件夹版（免解包，适合受限电脑）
-powershell -File .\build.ps1 -Name ExamDisplayScreen_v5 -Dist D:\发布目录
+powershell -File .\build.ps1 -Name ExamDisplayScreen_v6 -Dist D:\发布目录
 powershell -File .\build.ps1 -Mode onedir
 ```
 
 打包脚本会读取 `app/version.py` 的版本号、生成 Windows 版本资源并带图标打包，同时先跑完离屏测试。
-默认产物为 `ExamDisplayScreen_v5.exe`。
+默认产物为 `ExamDisplayScreen_v6.exe`。
 
 **关于单文件解包目录**
 
@@ -172,11 +177,15 @@ powershell -File .\build.ps1 -Mode onedir
 **目录结构**
 
 ```
-app/      核心层（不依赖 Qt）：时间/场次、数据库、配置、天气、集控、自动提权
-ui/       界面层：主窗口、对话框、在线看板、主题与通用控件
+app/      核心层（不依赖 Qt）：时间/场次/展示文案、数据库、配置、天气、集控、自动提权
+ui/       界面层：
+           mainwindow.py       协调层（计时器、天气/集控后台任务、页面切换）
+           exam_list_page.py   列表页（筛选、空状态、右键菜单、主操作）
+           display_page.py     大屏页（时钟/摘要/科目卡片/天气渲染）
+           dialogs.py          考试编辑        settings_dialog.py  设置
+           clients.py / about.py / theme.py / common.py
 tests/    核心 + 界面测试（离屏可跑）
-tools/    图标、版本资源生成脚本
-docs/     截图、配置说明、更新背景
+tools/    图标、版本资源生成脚本          docs/  截图、配置说明、更新背景
 assets/   应用图标
 ```
 
@@ -188,12 +197,13 @@ assets/   应用图标
 
 **Q：启动时为什么弹 UAC？不想用管理员可以吗？**
 
-v5.4 起启动时若当前不是管理员，会自动请求 UAC 以管理员身份重新启动。点“否”即可按标准权限继续运行。
+v5.4 起启动时若当前不是管理员，会自动请求 UAC 以管理员身份重新启动；若程序已在运行，会直接提示而不会再多弹 UAC。
+点“否”即可按标准权限继续运行。
 调试或不想弹 UAC 时可设环境变量 `EXAM_DISPLAY_NO_ELEVATE=1`。程序本身只需要用户目录的写权限。
 
 **Q：是否有锁屏 / PIN / 自动跟随 / 防息屏？**
 
-没有。这些“无人值守”功能在 v5.3.0 已移除，v5.4.0 也未恢复；现在所有按钮和快捷键都立即生效。
+没有。这些“无人值守”功能在 v5.3.0 已移除，v6.0.0 同样没有；现在所有按钮和快捷键都立即生效。
 需要开机自动进入大屏时，可在 设置 → 通用 勾选“启动后自动进入有考试进行的考试大屏”。
 
 **Q：显示端一直提示同步失败？**
@@ -244,5 +254,5 @@ DPAPI 绑定“本机 + 当前账户”，换机后无法解密属正常。程�
 
 - 仓库：https://github.com/YIGEZIJUE/ExamDisplayScreen
 - Releases：https://github.com/YIGEZIJUE/ExamDisplayScreen/releases
-- 更新日志：[CHANGELOG.md](CHANGELOG.md)（当前版本 v5.4.0）
+- 更新日志：[CHANGELOG.md](CHANGELOG.md)（当前版本 v6.0.0）
 - 问题 / 建议：欢迎开 Issue 或提交 PR；提交前请先跑 `ruff check .` 与全部离屏测试。

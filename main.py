@@ -126,8 +126,35 @@ def _acquire_single_instance():
     return True
 
 
+def _notify_if_running():
+    """提权之前先看一眼是否已有实例，避免仅为提示“已在运行”而弹一次 UAC。"""
+    try:
+        k32 = ctypes.windll.kernel32
+        k32.OpenMutexW.restype = wintypes.HANDLE
+        k32.OpenMutexW.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.LPCWSTR]
+        handle = k32.OpenMutexW(0x00100000, False, STARTUP_RUN_NAME + ".SingleInstance")
+        if handle:
+            try:
+                k32.CloseHandle.argtypes = [wintypes.HANDLE]
+                k32.CloseHandle(handle)
+            except Exception:
+                pass
+            try:
+                ctypes.windll.user32.MessageBoxW(
+                    None, APP_NAME + " 已在运行中。", APP_NAME, 0x10 | 0x10000 | 0x40000
+                )
+            except Exception:
+                pass
+            return True
+    except Exception:
+        pass
+    return False
+
+
 def main():
     _set_logging()
+    if _notify_if_running():
+        return
     # 非管理员时自动通过 UAC 以管理员身份重启；用户在 UAC 里取消则继续以当前权限运行
     if not ensure_admin():
         return

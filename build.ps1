@@ -1,11 +1,11 @@
-﻿# 一键打包 v5
+﻿# 一键打包 v6
 # 用法：
 #   powershell -ExecutionPolicy Bypass -File .\build.ps1
-#   powershell -File .\build.ps1 -Name ExamDisplayScreen_v5 -Dist "D:\开学大礼包"
+#   powershell -File .\build.ps1 -Name ExamDisplayScreen_v6 -Dist "D:\开学大礼包"
 #   powershell -File .\build.ps1 -Mode onedir          # 免解包的文件夹版（受限电脑用）
 #
-# 说明：单文件版默认把解包目录放到 %LOCALAPPDATA%\ExamDisplayScreen\runtime，
-# 而不是系统 %TEMP%。某些学校电脑的普通账户没有可用的 TEMP，改用用户目录即可正常启动。
+# 说明：单文件版默认把解包目录的父目录设为 %LOCALAPPDATA%（一定存在），
+# 解包到 %LOCALAPPDATA%\_MEIxxxx，而不是系统 %TEMP%。
 param(
     [string]$Name = "",
     [string]$Dist = "",
